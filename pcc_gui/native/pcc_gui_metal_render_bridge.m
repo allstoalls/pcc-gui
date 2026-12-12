@@ -6,6 +6,17 @@
 #import <AppKit/AppKit.h>
 #include <stdint.h>
 #include <string.h>
+#include "pcc_gui_clipboard.inc"
+#include "pcc_gui_dialog.inc"
+#include "pcc_gui_menu.inc"
+#include "pcc_gui_power.inc"
+#include "pcc_gui_appearance.inc"
+#include "pcc_gui_native_image.inc"
+#include "pcc_gui_tray.inc"
+#include "pcc_gui_protocol.inc"
+#include "pcc_gui_media.inc"
+#include "pcc_gui_shell.inc"
+#include "pcc_gui_fullscreen.inc"
 
 static char pcc_render_last_error[512];
 static uint64_t pcc_last_click = 0;  /* 0 = none, else packed (y<<32)|x */
@@ -35,13 +46,14 @@ typedef struct {
 
 static PccGuiLifecycleSink pcc_lifecycle_sink = NULL;
 static uint64_t pcc_lifecycle_window_id = 0;
+static __weak NSWindow *pcc_lifecycle_window = nil;
 
 @interface PccGuiLifecycleDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @end
 
 @implementation PccGuiLifecycleDelegate
 - (void)windowDidResize:(NSNotification *)notification {
-  if (pcc_lifecycle_sink == NULL) return;
+  if (pcc_lifecycle_sink == NULL || [notification object] != pcc_lifecycle_window) return;
   NSWindow *window = (NSWindow *)[notification object];
   NSRect bounds = [[window contentView] bounds];
   PccGuiNativeWindowEventV1 event = {
@@ -52,14 +64,14 @@ static uint64_t pcc_lifecycle_window_id = 0;
 }
 
 - (void)windowDidBecomeKey:(NSNotification *)notification {
-  if (pcc_lifecycle_sink == NULL) return;
+  if (pcc_lifecycle_sink == NULL || [notification object] != pcc_lifecycle_window) return;
   PccGuiNativeWindowEventV1 event = {2, 0, 0, 0, 0};
   pcc_lifecycle_sink(PCC_GUI_APP_WINDOW_EVENT, pcc_lifecycle_window_id,
                      &event, sizeof(event), 0, 0);
 }
 
 - (void)windowWillClose:(NSNotification *)notification {
-  if (pcc_lifecycle_sink == NULL) return;
+  if (pcc_lifecycle_sink == NULL || [notification object] != pcc_lifecycle_window) return;
   PccGuiNativeWindowEventV1 event = {3, 0, 0, 0, 0};
   pcc_lifecycle_sink(PCC_GUI_APP_WINDOW_EVENT, pcc_lifecycle_window_id,
                      &event, sizeof(event), 0, 0);
@@ -95,7 +107,8 @@ static uint64_t pcc_lifecycle_window_id = 0;
   int32_t status = pcc_lifecycle_sink(
       PCC_GUI_APP_EXIT_REQUESTED, pcc_lifecycle_window_id,
       NULL, 0, 0, 0);
-  return status == 1 ? NSTerminateCancel : NSTerminateNow;
+  // An invalid/reentrant request or failed callback is not consent to quit.
+  return status == 0 ? NSTerminateNow : NSTerminateCancel;
 }
 @end
 
@@ -293,6 +306,8 @@ int64_t pcc_gui_metal_render_offscreen(
 /* ---- Windowed path: NSWindow + CAMetalLayer + present ---- */
 
 static void pcc_install_app_menu(NSString *appName) {
+  /* Creating another window must preserve the application's selected menu. */
+  if (NSApp.mainMenu != nil) return;
   NSMenu *mainMenu = [[NSMenu alloc] init];
   NSMenuItem *appItem = [[NSMenuItem alloc] init];
   [mainMenu addItem:appItem];
@@ -468,6 +483,11 @@ int64_t pcc_gui_metal_lifecycle_install(
     if (pcc_lifecycle_delegate == nil) {
       pcc_lifecycle_delegate = [[PccGuiLifecycleDelegate alloc] init];
     }
+    if (pcc_lifecycle_window != nil && pcc_lifecycle_window != window &&
+        [pcc_lifecycle_window delegate] == pcc_lifecycle_delegate) {
+      [pcc_lifecycle_window setDelegate:nil];
+    }
+    pcc_lifecycle_window = window;
     pcc_lifecycle_sink = sink;
     pcc_lifecycle_window_id = window_id;
     [NSApp setDelegate:pcc_lifecycle_delegate];
@@ -479,7 +499,8 @@ int64_t pcc_gui_metal_lifecycle_install(
 int64_t pcc_gui_metal_lifecycle_probe(void *handle, const char *opened_path) {
   @autoreleasepool {
     if (handle == NULL || opened_path == NULL || pcc_lifecycle_delegate == nil ||
-        pcc_lifecycle_sink == NULL) return 2;
+        pcc_lifecycle_sink == NULL ||
+        (__bridge NSWindow *)handle != pcc_lifecycle_window) return 2;
     NSWindow *window = (__bridge NSWindow *)handle;
     NSRect frame = [window frame];
     frame.size.width = frame.size.width + 1.0;
@@ -496,7 +517,7 @@ int64_t pcc_gui_metal_lifecycle_probe(void *handle, const char *opened_path) {
   }
 }
 
-void *pcc_gui_metal_window_create(const char *title, int64_t width, int64_t height) {
+static void *pcc_create_metal_window(Class window_class, const char *title, int64_t width, int64_t height) {
   @autoreleasepool {
     NSApplication *app = [NSApplication sharedApplication];
     [app setActivationPolicy:NSApplicationActivationPolicyRegular];
@@ -504,7 +525,7 @@ void *pcc_gui_metal_window_create(const char *title, int64_t width, int64_t heig
     pcc_install_app_menu(appName);
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
     NSRect frame = NSMakeRect(0, 0, (CGFloat)width, (CGFloat)height);
-    NSWindow *win = [[NSWindow alloc]
+    NSWindow *win = [[window_class alloc]
         initWithContentRect:frame
         styleMask:(NSWindowStyleMaskTitled | NSWindowStyleMaskClosable |
                  NSWindowStyleMaskMiniaturizable | NSWindowStyleMaskResizable)
@@ -535,9 +556,20 @@ void *pcc_gui_metal_window_create(const char *title, int64_t width, int64_t heig
     [cv addSubview:mv];
     pcc_metal_layer = layer;
     pcc_metal_view = mv;
+    pcc_fs_track_window(win);
     return (__bridge_retained void *)win;
   }
 }
+
+void *pcc_gui_metal_window_create(const char *title, int64_t width, int64_t height) {
+  return pcc_create_metal_window(NSWindow.class, title, width, height);
+}
+
+#ifdef PCC_GUI_FULLSCREEN_FIXTURE
+void *pcc_gui_test_metal_fullscreen_window(Class window_class) {
+  return pcc_create_metal_window(window_class, "PCC fullscreen fixture", 128, 96);
+}
+#endif
 
 int64_t pcc_gui_metal_window_render(void *handle, const void *rects,
                                     const void *colors, int64_t count,
@@ -1010,11 +1042,29 @@ int64_t pcc_gui_metal_window_poll_click(void *handle, int64_t *x_out, int64_t *y
 int64_t pcc_gui_metal_window_is_closed(void *handle) {
   @autoreleasepool {
     if (handle == NULL) return 1;
-    NSWindow *win = (__bridge NSWindow *)handle;
-    /* A hidden window means the user dismissed it.  (Do NOT use
-       windowNumber: an ordered-front window that has not yet been mapped
-       to the window server reports 0, which would false-positive.) */
-    if (![win isVisible]) return 1;
+    if (![NSThread isMainThread]) return -1;
+    /* Visibility is not lifetime: orderOut, minimization and fullscreen
+       transitions can hide a live window. The existing close observer owns
+       retirement. Compare identities without dereferencing a retired handle. */
+    for (NSWindow *window in pcc_fs_windows)
+      if ((__bridge void *)window == handle) return 0;
+    return 1;
+  }
+}
+
+/* Main-thread snapshot; the caller owns the live window handle. These native
+   facts are separate from a control tree's logical focus or browser document
+   focus. A failed query leaves both output words untouched. */
+int64_t pcc_gui_metal_window_focus_state(void *handle, int32_t *key_out,
+                                        int32_t *application_active_out) {
+  if (handle == NULL || key_out == NULL || application_active_out == NULL ||
+      ![NSThread isMainThread]) return 2;
+  @autoreleasepool {
+    NSWindow *window = (__bridge NSWindow *)handle;
+    int32_t key = [window isKeyWindow] ? 1 : 0;
+    int32_t active = [NSApp isActive] ? 1 : 0;
+    *key_out = key;
+    *application_active_out = active;
     return 0;
   }
 }
@@ -1023,8 +1073,37 @@ int64_t pcc_gui_metal_window_close(void *handle) {
   @autoreleasepool {
     if (handle == NULL) return -1;
     NSWindow *win = (__bridge NSWindow *)handle;
+    BOOL owns_render_cache = [pcc_metal_view window] == win;
+    NSView *closing_render_view = pcc_metal_view;
     [win close];
+    pcc_fs_forget_window(win);
+    if (pcc_lifecycle_window == win) {
+      if ([win delegate] == pcc_lifecycle_delegate) [win setDelegate:nil];
+      if ([NSApp delegate] == pcc_lifecycle_delegate) [NSApp setDelegate:nil];
+      pcc_lifecycle_window = nil;
+      pcc_lifecycle_sink = NULL;
+      pcc_lifecycle_window_id = 0;
+    }
+    // These caches own views/layers, so merely releasing NSWindow leaves old
+    // controls alive and makes the next window reuse controls on a dead tree.
+    if (owns_render_cache && pcc_metal_view == closing_render_view) {
+      for (int i = 0; i < 512; i++) {
+        pcc_text_layers[i] = nil;
+        pcc_text_fields[i] = nil;
+      }
+      for (int i = 0; i < 2; i++) {
+        pcc_panes[i] = nil;
+        pcc_pane_views[i] = nil;
+        pcc_pane_last[i] = nil;
+        pcc_pane_rulers[i] = nil;
+      }
+      pcc_metal_layer = nil;
+      pcc_metal_view = nil;
+      pcc_last_click = 0;
+    }
     CFRelease((__bridge CFTypeRef)win);
     return 0;
   }
 }
+
+#include "pcc_gui_document.inc"
