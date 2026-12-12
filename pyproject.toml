@@ -4,7 +4,7 @@ version = "0.1.0"
 description = "A declarative native desktop GUI framework for pcc"
 readme = "README.md"
 requires-python = ">=3.15.0rc1,<3.16"
-dependencies = ["python-cc==0.1.7"]
+dependencies = ["python-cc>=0.1.7,<=0.1.8"]
 
 [build-system]
 requires = ["hatchling"]
