@@ -18,6 +18,7 @@ compiler independence. Existing external bridge-build routes remain migration wo
 
 ## Work from source and fix the right owner
 
+- For cross-project work, read the coordinating workspace's `AGENTS.md` when available.
 - Read current implementation, callers, tests and `git status --short` first.
   Design notes and old receipts are historical context; verify source/artifact
   identity before reusing implementation claims. Do not preload core's history.
@@ -44,7 +45,8 @@ compiler independence. Existing external bridge-build routes remain migration wo
   lifecycle mechanisms. Keep UI interaction responsive during background work.
 - Check mount/unmount, failed commits, callback payload lifetime, stale handles,
   repeated window open/close and exactly-once release. Runtime/ownership changes
-  need relevant GC0–4 validation in core, not only a successful screenshot.
+  need focused reference-counting and cycle-collection tests in core and
+  a repeat of the affected GUI interaction.
 - Headless structure tests, native compiled execution and real window/render
   behavior are separate evidence. UI changes need real interactions and visual
   inspection on the affected platform; use fixed viewport/input for comparisons.
@@ -53,8 +55,9 @@ compiler independence. Existing external bridge-build routes remain migration wo
 ## Development and validation
 
 - `pyproject.toml` selects the adjacent `../pcc` checkout. Use
-  `env -u LC_ALL uv run ...` and keep `.python-version` aligned with core
-  (3.15.0rc1). Development tools do not establish native execution ownership.
+  `env -u LC_ALL uv run ...` with the checked-in `.python-version`. Compare
+  the core and GUI pins before attributing integration results to a shared
+  Python version. Development tools do not establish native execution ownership.
 - Resolve the shared qualified `pcc1` through PATH, normally `~/.local/bin/pcc1`.
   `tests/gui_compiler.py` accepts `PCC1` and the older `PCC_CURRENT_PCC1` override.
   Missing compilers are installation errors: GUI tests must not bootstrap core
@@ -88,7 +91,7 @@ gtimeout 60s env -u LC_ALL uv run pytest tests/test_pcc_gui_events.py::test_even
 | Events/commands/lifecycle | `pcc_gui/pcc_gui_events.py`, `pcc_gui_commands.py`, `pcc_gui_app_lifecycle.py`; matching tests |
 | Native window/Metal | `pcc_gui/native/`, `pcc_gui/pcc_gui_window.py`, `tests/test_pcc_gui_*_darwin.py` |
 | End-to-end examples | `examples/closure_probe/`, `examples/mac_diff_app/` |
-| Harness product confirmation | Standalone adjacent `../harness/`; application changes belong there, GUI/compiler fixes stay in their owning repositories. |
+| Harness product confirmation | Verify the [public Harness](https://github.com/allstoalls/harness) checkout before testing. Application changes belong there. Keep GUI and compiler fixes with their owners. |
 
 Keep README concise, with runnable examples and artifact-scoped results. Keep
 experiment history out of this startup guide; consult design/reference documents
