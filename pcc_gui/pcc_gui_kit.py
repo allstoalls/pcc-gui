@@ -12,7 +12,12 @@ Node record (208 bytes):
   scroll@96 data_or_text_len@104 flags_or_font@112 text_ptr@120
   generation@128 alive@136(i32) dock@140(i32) free_next@144
   padding_l@152 padding_t@160 padding_r@168 padding_b@176 gap@184
-  clip_children@192(i32) event_flags@200(i64)
+  clip_children@192(i32) color_set@196(i32) event_flags@200(i64)
+
+``color`` is packed ARGB and every value is a colour: 0xFFFFFFFF is opaque
+white. ``color_set`` says whether one was given. A container or rect without
+one fills with its parent's colour when the parent has one, and otherwise
+draws nothing; text without one uses 0xFF333333.
 
 Node types: 0=container, 1=rect leaf, 2=text leaf, 3=scroll container.
 Layouts: 0=stack-v, 1=stack-h, 2=dock.
@@ -44,6 +49,7 @@ from pcc.unsafe import (
     ptr_to_int,
     stack_alloc,
     store_i32,
+    store_i8,
     store_i64,
 )
 
@@ -160,6 +166,7 @@ def _reset_slot(node_id: int, parent: int) -> None:
     _s8(node_id, 176, 0)
     _s8(node_id, 184, 0)
     _s4(node_id, 192, 0)
+    _s4(node_id, 196, 0)
     _s8(node_id, 200, 0)
 
 
@@ -510,6 +517,7 @@ def pcc_kit_rect(node_id: int, x: int, y: int, w: int, h: int, color: int) -> No
     _s8(node_id, 48, w)
     _s8(node_id, 56, h)
     _s4(node_id, 92, color)
+    _s4(node_id, 196, 1)
 
 
 def _set_text(node_id: int, x: int, y: int, text_ptr: c_ptr, tlen: int, font: int, color: int) -> None:
@@ -519,6 +527,7 @@ def _set_text(node_id: int, x: int, y: int, text_ptr: c_ptr, tlen: int, font: in
     _s8(node_id, 56, font)
     _s4(node_id, 88, 2)
     _s4(node_id, 92, color)
+    _s4(node_id, 196, 1)
     _s8(node_id, 104, tlen)
     _s8(node_id, 112, font)
     _s8(node_id, 120, ptr_to_int(text_ptr))
@@ -607,6 +616,7 @@ def pcc_kit_style_set(node_id: int, field: int, value: int) -> int:
         return -1
     if field == 1 or field == 2:
         _s4(node_id, 92, value)
+        _s4(node_id, 196, 1)
     elif field == 3:
         _s8(node_id, 112, value)
     elif field == 4:
@@ -1088,10 +1098,11 @@ def _emit_rect_cmd(x: int, y: int, w: int, h: int, rects, colors, rn_out, color:
     store_i64(rects, rn * 32 + 8, y)
     store_i64(rects, rn * 32 + 16, w)
     store_i64(rects, rn * 32 + 24, h)
-    store_i32(colors, rn * 4 + 0, (color >> 16) & 255)
-    store_i32(colors, rn * 4 + 1, (color >> 8) & 255)
-    store_i32(colors, rn * 4 + 2, color & 255)
-    store_i32(colors, rn * 4 + 3, 255)
+    # One byte per channel: a wider store would run past the last record.
+    store_i8(colors, rn * 4 + 0, (color >> 16) & 255)
+    store_i8(colors, rn * 4 + 1, (color >> 8) & 255)
+    store_i8(colors, rn * 4 + 2, color & 255)
+    store_i8(colors, rn * 4 + 3, 255)
     store_i64(rn_out, 0, rn + 1)
 
 
@@ -1142,17 +1153,19 @@ def _kit_render(node_id: int, rects, colors, rn_out, texts, tn_out, clip_x: int,
         vw = load_i64(scratch, 16)
         vh = load_i64(scratch, 24)
         color = _n4(node_id, 92)
-        if color == -1:
+        has_color = _n4(node_id, 196) != 0
+        if not has_color:
             parent = _n8(node_id, 0)
-            if parent >= 0 and _valid(parent) != 0:
+            if parent >= 0 and _valid(parent) != 0 and _n4(parent, 196) != 0:
                 color = _n4(parent, 92)
-        if (node_type == 0 or node_type == 1 or node_type == 3) and color != -1:
+                has_color = True
+        if (node_type == 0 or node_type == 1 or node_type == 3) and has_color:
             _emit_rect_cmd(vx, vy, vw, vh, rects, colors, rn_out, color)
         if node_type == 2:
             flags = _n8(node_id, 112)
             tlen = _n8(node_id, 104)
             font = flags & 0xFFFF
-            if color == -1:
+            if _n4(node_id, 196) == 0:
                 color = 0xFF333333
             text_ptr = _n8(node_id, 120)
             if (flags & 0x10000) != 0 and _n8(node_id, 48) > 0:

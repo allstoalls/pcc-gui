@@ -325,3 +325,95 @@ def test_dock_scroll_padding_gap_and_clipped_commands(
     assert "kit-layout-render-ok" in _compile_run(
         tmp_path, pcc_py_runtime_archive, "kit_layout_render", _LAYOUT_RENDER_PROGRAM
     )
+
+
+_COLOR_PROGRAM = r'''
+from pcc.extern import c_int32, c_int64, c_ptr, c_uint32, c_void, extern
+from pcc.unsafe import cstr, load_i64, load_i8, stack_alloc, store_i64, store_i8
+
+init = extern("pcc_kit_init", (c_int64,), c_int32)
+create = extern("pcc_kit_create", (c_int64,), c_int64)
+rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_uint32), c_void)
+text = extern("pcc_kit_text", (c_int64,c_int64,c_int64,c_ptr,c_int64,c_int64,c_uint32), c_void)
+render = extern("pcc_kit_render", (c_int64,c_ptr,c_ptr,c_ptr,c_ptr,c_ptr), c_void)
+style_set = extern("pcc_kit_style_set", (c_int64,c_int32,c_int64), c_int32)
+
+
+def size(node: int, width: int, height: int) -> None:
+    style_set(node, 4, width)
+    style_set(node, 5, height)
+
+
+def channels(colors, index: int) -> str:
+    base = index * 4
+    return "%d,%d,%d,%d" % (load_i8(colors, base) & 255, load_i8(colors, base + 1) & 255,
+                            load_i8(colors, base + 2) & 255, load_i8(colors, base + 3) & 255)
+
+
+def main() -> int:
+    if init(8) != 0:
+        return 1
+    # Opaque white is a colour; a child without one fills with its parent's.
+    root = create(-1)
+    rect(root, 0, 0, 40, 30, 0xFFFFFFFF)
+    inherits = create(root)
+    size(inherits, 10, 10)
+    blue = create(root)
+    rect(blue, 2, 2, 5, 5, 0xFF4176E6)
+    # White text on a blue parent stays white.
+    label = create(blue)
+    text(label, 1, 1, cstr("ab"), 2, 12, 0xFFFFFFFF)
+    rects = stack_alloc(4 * 32)
+    colors = stack_alloc(4 * 4 + 8)
+    texts = stack_alloc(4 * 48)
+    rn = stack_alloc(8)
+    tn = stack_alloc(8)
+    store_i64(rn, 0, 0)
+    store_i64(tn, 0, 0)
+    # A canary after the three rectangles' colours.
+    index = 12
+    while index < 24:
+        store_i8(colors, index, 0x5A)
+        index += 1
+    render(root, rects, colors, rn, texts, tn)
+    if load_i64(rn, 0) != 3 or load_i64(tn, 0) != 1:
+        print("counts", load_i64(rn, 0), load_i64(tn, 0))
+        return 2
+    if channels(colors, 0) != "255,255,255,255" or channels(colors, 1) != "255,255,255,255":
+        print("white", channels(colors, 0), channels(colors, 1))
+        return 3
+    if channels(colors, 2) != "65,118,230,255":
+        print("blue", channels(colors, 2))
+        return 4
+    if channels(colors, 3) != "90,90,90,90":
+        print("canary", channels(colors, 3))
+        return 5
+    if load_i64(texts, 32) & 0xFFFFFFFF != 0xFFFFFFFF:
+        return 6
+
+    # Without colours there is nothing to fill.
+    if init(4) != 0:
+        return 7
+    bare = create(-1)
+    size(bare, 20, 20)
+    child = create(bare)
+    size(child, 10, 10)
+    store_i64(rn, 0, 0)
+    store_i64(tn, 0, 0)
+    render(bare, rects, colors, rn, texts, tn)
+    if load_i64(rn, 0) != 0 or load_i64(tn, 0) != 0:
+        print("bare", load_i64(rn, 0), load_i64(tn, 0))
+        return 8
+    print("kit-color-ok")
+    return 0
+
+main()
+'''
+
+
+def test_white_is_a_colour_and_unset_colours_inherit(
+    tmp_path: Path, pcc_py_runtime_archive: Path
+) -> None:
+    assert "kit-color-ok" in _compile_run(
+        tmp_path, pcc_py_runtime_archive, "kit_color", _COLOR_PROGRAM
+    )
