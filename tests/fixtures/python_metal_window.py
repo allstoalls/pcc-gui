@@ -216,6 +216,12 @@ def main() -> int:
             return fail(27)
         if poll_click(second, words, words + 8) != 0:
             return fail(28)
+        # A click above the content view, as on the title bar, has a negative
+        # y. This one lies outside the frame, so AppKit starts no window drag.
+        post_click(second, 40, -1000)
+        pump()
+        if poll_click(second, words, words + 8) != 1 or load_i64(words, 0) != 40 or load_i64(words, 8) != -1000:
+            return fail(33)
         clicks += 1
         order_out(second)
         pump()

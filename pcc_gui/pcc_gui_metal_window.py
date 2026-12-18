@@ -578,9 +578,11 @@ def _remember_click(event: c_ptr) -> None:
         bounds = stack_alloc(32)
         _send_rect(_send(window, cstr("contentView")), cstr("bounds"), bounds)
         height = load_f64(bounds, 24)
-    # Top-left origin like the renderer, packed as (y << 32) | x.
+    # Top-left origin like the renderer, packed as (y << 32) | x. y is negative
+    # above the content view (the title bar), so it keeps its sign as a signed
+    # 32-bit word and the packed value stays within i64.
     x = int(load_f64(point, 0)) & 0xFFFFFFFF
-    y = int(height - load_f64(point, 8)) & 0xFFFFFFFF
+    y = ((int(height - load_f64(point, 8)) & 0xFFFFFFFF) ^ 0x80000000) - 0x80000000
     store_i64(global_addr("pcc_gui_metal_last_click"), 0, (y << 32) | x)
 
 
