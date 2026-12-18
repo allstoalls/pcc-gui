@@ -54,7 +54,8 @@ def test_coregraphics_calls_use_exact_scalar_and_structural_ir(tmp_path):
     assert any("trunc i64 16385 to i32" in line for line in text.splitlines())
     stroke = _function_body(text, "pcc_gui_cg_stroke_line")
     assert stroke.count("store double") >= 4
-    assert any("store i64 2," in line for line in stroke.splitlines())
+    # Two points make one segment; the count reaches CoreGraphics as a u64.
+    assert re.search(r"call void \(ptr, ptr, i64\) %\S+\(ptr %ctx, ptr %\S+, i64 2\)", stroke)
     fill = _function_body(text, "pcc_gui_cg_set_fill")
     assert fill.count("fdiv double") == 4
 

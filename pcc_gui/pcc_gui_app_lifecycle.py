@@ -165,7 +165,7 @@ def _set(name: str, value: int) -> None:
         )
 
 
-def _event_at(position: int):
+def _event_at(position: int) -> c_ptr:
     cap = _base("pcc_gui_app_lifecycle_capacity")
     return int_to_ptr(
         _base("pcc_gui_app_lifecycle_records")
@@ -173,7 +173,7 @@ def _event_at(position: int):
     )
 
 
-def _payload_at(position: int):
+def _payload_at(position: int) -> c_ptr:
     cap = _base("pcc_gui_app_lifecycle_capacity")
     return int_to_ptr(
         _base("pcc_gui_app_lifecycle_payloads")

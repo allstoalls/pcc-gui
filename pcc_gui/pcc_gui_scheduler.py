@@ -133,17 +133,17 @@ def _base(name: str) -> int:
     return 0
 
 
-def _scheduler_at(index: int):
+def _scheduler_at(index: int) -> c_ptr:
     return int_to_ptr(
         _base("pcc_gui_scheduler_components") + index * SCHEDULER_COMPONENT_SIZE
     )
 
 
-def _update_at(index: int):
+def _update_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_scheduler_updates") + index * UPDATE_SIZE)
 
 
-def _reducer_at(index: int):
+def _reducer_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_scheduler_reducers") + index * REDUCER_SIZE)
 
 
@@ -258,7 +258,7 @@ def _release_update(index: int) -> None:
     store_i64(update, 0, 0)
 
 
-def _release_base(record) -> None:
+def _release_base(record: c_ptr) -> None:
     base = int_to_ptr(load_i64(record, 16))
     count = load_i32(record, 24)
     if not ptr_is_null(base):
@@ -268,7 +268,7 @@ def _release_base(record) -> None:
     store_i32(record, 24, 0)
 
 
-def _clear_scheduler_record(record) -> None:
+def _clear_scheduler_record(record: c_ptr) -> None:
     _release_base(record)
     store_i32(record, 0, 0)
     store_i32(record, 4, WORK_IDLE)
@@ -565,7 +565,7 @@ def pcc_gui_scheduler_shutdown() -> int:
     return OK
 
 
-def _lane_pending(record, lane: int) -> int:
+def _lane_pending(record: c_ptr, lane: int) -> int:
     update_index = load_i64(record, 32)
     while update_index >= 0:
         update = _update_at(update_index)
@@ -579,7 +579,7 @@ def _lane_pending(record, lane: int) -> int:
     return 0
 
 
-def _select_lane(record) -> int:
+def _select_lane(record: c_ptr) -> int:
     if _lane_pending(record, LANE_BACKGROUND) != 0 and load_i32(record, 76) >= 32:
         return LANE_BACKGROUND
     if _lane_pending(record, LANE_DEFAULT) != 0 and load_i32(record, 72) >= 8:
@@ -594,7 +594,7 @@ def _select_lane(record) -> int:
     return -1
 
 
-def _age_pending_lanes(record, selected_lane: int) -> None:
+def _age_pending_lanes(record: c_ptr, selected_lane: int) -> None:
     lane = LANE_DISCRETE
     while lane <= LANE_BACKGROUND:
         off = 64 + lane * 4
@@ -607,7 +607,7 @@ def _age_pending_lanes(record, selected_lane: int) -> None:
         lane = lane + 1
 
 
-def _apply_update(work: c_ptr, update) -> int:
+def _apply_update(work: c_ptr, update: c_ptr) -> int:
     slot_index = load_i32(update, 20)
     slot = ptr_add(work, slot_index * SLOT_SIZE)
     kind = load_i32(slot, 0)

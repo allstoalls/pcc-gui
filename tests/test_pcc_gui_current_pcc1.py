@@ -305,12 +305,12 @@ def test_event_lifecycle_strict_self_no_libpython(
     source = tmp_path / "event_lifecycle_pcc1.py"
     source.write_text(
         '''import pcc_gui
-from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_void, extern
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_uint32, c_void, extern
 from pcc.unsafe import define_global_i64, function_addr, global_addr, int_to_ptr, load_i32, load_i64, load_ptr, stack_alloc, store_i32, store_i64
 
 kit_init = extern("pcc_kit_init", (c_int64,), c_int32)
 kit_create = extern("pcc_kit_create", (c_int64,), c_int64)
-kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_int32), c_void)
+kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_uint32), c_void)
 components_init = extern("pcc_gui_components_init", (c_int64,c_int64,c_int64), c_int32)
 register_render = extern("pcc_gui_component_register_render", (c_int32,c_ptr), c_int32)
 mount = extern("pcc_gui_component_mount", (c_int64,c_int64,c_int32,c_ptr,c_int32,c_ptr,c_int32), c_int64)

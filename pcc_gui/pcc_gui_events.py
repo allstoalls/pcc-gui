@@ -142,19 +142,19 @@ def _base(name: str) -> int:
     return 0
 
 
-def _listener_at(index: int):
+def _listener_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_event_listeners") + index * LISTENER_SIZE)
 
 
-def _callback_at(index: int):
+def _callback_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_event_callbacks") + index * CALLBACK_SIZE)
 
 
-def _effect_at(index: int):
+def _effect_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_event_effects") + index * EFFECT_SIZE)
 
 
-def _passive_at(index: int):
+def _passive_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_event_passive") + index * PASSIVE_SIZE)
 
 

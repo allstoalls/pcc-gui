@@ -5,7 +5,7 @@ AppKit/Metal entrypoint.  UI updates are committed through the component and
 scheduler owners; the app never edits committed row nodes in a frame loop.
 """
 
-from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_rawptr, c_void, extern
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_rawptr, c_uint32, c_void, extern
 from pcc.unsafe import (
     calloc,
     cstr,
@@ -44,7 +44,7 @@ kit_init = extern("pcc_kit_init", (c_int64,), c_int32)
 kit_create = extern("pcc_kit_create", (c_int64,), c_int64)
 kit_destroy = extern("pcc_kit_destroy_subtree", (c_int64,), c_int64)
 kit_valid = extern("pcc_kit_is_valid", (c_int64,), c_int32)
-kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_int32), c_void)
+kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_uint32), c_void)
 kit_render = extern("pcc_kit_render", (c_int64,c_ptr,c_ptr,c_ptr,c_ptr,c_ptr), c_void)
 kit_geometry = extern("pcc_kit_geometry_get", (c_int64,c_int64), c_int64)
 gc_backend = extern("pcc_gc_backend", (), c_int64)

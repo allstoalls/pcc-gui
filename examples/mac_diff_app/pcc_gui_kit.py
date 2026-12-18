@@ -6,7 +6,7 @@ Unsafe addresses use the integer address type at application-module boundaries.
 """
 
 import pcc_gui  # noqa: F401: compile the canonical kernel into this application
-from pcc.extern import c_int32, c_int64, c_ptr, c_void, extern
+from pcc.extern import c_int32, c_int64, c_ptr, c_uint32, c_void, extern
 from pcc.unsafe import int_to_ptr
 
 _abi_pcc_kit_init = extern("pcc_kit_init", (c_int64,), c_int32)
@@ -82,7 +82,7 @@ def pcc_kit_set_removal_hook(hook: int) -> None:
 
 
 _abi_pcc_kit_rect = extern(
-    "pcc_kit_rect", (c_int64, c_int64, c_int64, c_int64, c_int64, c_int32), c_void
+    "pcc_kit_rect", (c_int64, c_int64, c_int64, c_int64, c_int64, c_uint32), c_void
 )
 
 
@@ -92,7 +92,7 @@ def pcc_kit_rect(node_id: int, x: int, y: int, w: int, h: int, color: int) -> No
 
 _abi_pcc_kit_text = extern(
     "pcc_kit_text",
-    (c_int64, c_int64, c_int64, c_ptr, c_int64, c_int64, c_int32),
+    (c_int64, c_int64, c_int64, c_ptr, c_int64, c_int64, c_uint32),
     c_void,
 )
 

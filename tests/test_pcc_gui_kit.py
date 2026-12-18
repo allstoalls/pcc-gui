@@ -106,14 +106,14 @@ def test_core_archive_does_not_supply_a_second_gui_owner(pcc_py_runtime_archive:
 
 
 _MUTATION_PROGRAM = r'''
-from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_void, extern
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_uint32, c_void, extern
 from pcc.unsafe import define_global_i64_array, function_addr, global_addr, load_i64, null, stack_alloc, store_i64
 
 init = extern("pcc_kit_init", (c_int64,), c_int32)
 create = extern("pcc_kit_create", (c_int64,), c_int64)
 valid = extern("pcc_kit_is_valid", (c_int64,), c_int32)
 live = extern("pcc_kit_live_nodes", (), c_int64)
-rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_int32), c_void)
+rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_uint32), c_void)
 destroy = extern("pcc_kit_destroy_subtree", (c_int64,), c_int64)
 reorder = extern("pcc_kit_reorder", (c_int64,c_int64,c_int64), c_int32)
 focus = extern("pcc_kit_focus", (c_int64,), c_void)
@@ -226,13 +226,13 @@ def test_reclaim_reorder_stale_ids_and_path(
 
 
 _LAYOUT_RENDER_PROGRAM = r'''
-from pcc.extern import c_int32, c_int64, c_ptr, c_void, extern
+from pcc.extern import c_int32, c_int64, c_ptr, c_uint32, c_void, extern
 from pcc.unsafe import cstr, load_i64, stack_alloc, store_i64
 
 init = extern("pcc_kit_init", (c_int64,), c_int32)
 create = extern("pcc_kit_create", (c_int64,), c_int64)
-rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_int32), c_void)
-text = extern("pcc_kit_text", (c_int64,c_int64,c_int64,c_ptr,c_int64,c_int64,c_int32), c_void)
+rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_uint32), c_void)
+text = extern("pcc_kit_text", (c_int64,c_int64,c_int64,c_ptr,c_int64,c_int64,c_uint32), c_void)
 layout = extern("pcc_kit_layout", (c_int64,c_int32), c_void)
 dock = extern("pcc_kit_dock", (c_int64,c_int32), c_void)
 padding = extern("pcc_kit_padding", (c_int64,c_int64,c_int64,c_int64,c_int64), c_void)

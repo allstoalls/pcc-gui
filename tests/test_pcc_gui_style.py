@@ -75,12 +75,12 @@ def test_style_owner_freezes_namespaces_operations_and_unmount_hook() -> None:
 
 
 _STYLE_PROGRAM = r'''
-from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_void, extern
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_uint32, c_void, extern
 from pcc.unsafe import calloc, function_addr, load_i64, ptr_is_null, stack_alloc, store_i32
 
 kit_init = extern("pcc_kit_init", (c_int64,), c_int32)
 kit_create = extern("pcc_kit_create", (c_int64,), c_int64)
-kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_int32), c_void)
+kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_uint32), c_void)
 kit_layout = extern("pcc_kit_layout_tree", (c_int64,c_int64,c_int64), c_void)
 geometry = extern("pcc_kit_geometry_get", (c_int64,c_int64), c_int64)
 style_get = extern("pcc_kit_style_get", (c_int64,c_int32), c_int64)
@@ -115,7 +115,7 @@ did_commit = extern("pcc_gui_style_component_did_commit", (c_int64,), c_int32)
 def style_empty_render(context) -> int:
     return 0
 
-def theme_value(theme, namespace: int, token: int, value: int) -> int:
+def theme_value(theme: int, namespace: int, token: int, value: int) -> int:
     return theme_set(theme, namespace, token, value)
 
 def main() -> int:

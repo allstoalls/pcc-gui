@@ -20,7 +20,7 @@ text-pointer/length/font/color payload words remain unchanged.
 
 __pcc_runtime_port__ = True
 
-from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_void, extern
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_uint32, c_void, extern
 from pcc.unsafe import (
     call_i64_i64,
     call_i32_ptr1,
@@ -90,12 +90,12 @@ _kit_destroy = extern("pcc_kit_destroy_subtree", (c_int64,), c_int64)
 _kit_kind = extern("pcc_kit_node_kind", (c_int64, c_int32), c_int32)
 _kit_rect = extern(
     "pcc_kit_rect",
-    (c_int64, c_int64, c_int64, c_int64, c_int64, c_int32),
+    (c_int64, c_int64, c_int64, c_int64, c_int64, c_uint32),
     c_void,
 )
 _kit_text = extern(
     "pcc_kit_text",
-    (c_int64, c_int64, c_int64, c_ptr, c_int64, c_int64, c_int32),
+    (c_int64, c_int64, c_int64, c_ptr, c_int64, c_int64, c_uint32),
     c_void,
 )
 _kit_scroll_container = extern(
@@ -162,15 +162,15 @@ def _base(name: str) -> int:
     return 0
 
 
-def _component_at(index: int):
+def _component_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_component_records") + index * COMPONENT_SIZE)
 
 
-def _callback_at(index: int):
+def _callback_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_callback_records") + index * CALLBACK_SIZE)
 
 
-def _binding_at(index: int):
+def _binding_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_binding_records") + index * BINDING_SIZE)
 
 
@@ -285,7 +285,7 @@ def _clear_binding(index: int) -> None:
     store_i64(record, 32, -1)
 
 
-def _descriptor(arena, index: int):
+def _descriptor(arena, index: int) -> c_ptr:
     return ptr_add(arena, index * DESCRIPTOR_SIZE)
 
 
@@ -299,7 +299,7 @@ def _descriptor_key_present(arena, count: int, component_id: int, key: int) -> i
     return 0
 
 
-def _descriptor_equal(binding, descriptor) -> int:
+def _descriptor_equal(binding: c_ptr, descriptor: c_ptr) -> int:
     if load_i32(binding, 4) != load_i32(descriptor, 16):
         return 0
     if load_i32(binding, 60) != load_i32(descriptor, 20):
@@ -320,7 +320,7 @@ def _descriptor_equal(binding, descriptor) -> int:
 
 
 def _publish_binding(
-    index: int, component_id: int, node_id: int, order: int, descriptor
+    index: int, component_id: int, node_id: int, order: int, descriptor: c_ptr
 ) -> None:
     record = _binding_at(index)
     store_i32(record, 4, load_i32(descriptor, 16))
@@ -432,7 +432,7 @@ def _validate_slot_source(source: c_ptr, count: int) -> int:
     return OK
 
 
-def _release_component_storage(record) -> None:
+def _release_component_storage(record: c_ptr) -> None:
     props = load_ptr(record, 32)
     state = load_ptr(record, 48)
     if not ptr_is_null(props):
@@ -1039,7 +1039,7 @@ def pcc_gui_component_node_removed(node_id: int) -> int:
     return 0
 
 
-def _apply_descriptor(node_id: int, descriptor) -> None:
+def _apply_descriptor(node_id: int, descriptor: c_ptr) -> None:
     kind = load_i32(descriptor, 16)
     flags = load_i32(descriptor, 20)
     p0 = load_i64(descriptor, 32)

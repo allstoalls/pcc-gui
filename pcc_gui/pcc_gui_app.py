@@ -157,7 +157,7 @@ def _setg(slot: str, value: int) -> None:
         store_i64(global_addr("pcc_gui_app_running"), 0, value)
 
 
-def _gptr(slot: str):
+def _gptr(slot: str) -> c_ptr:
     return int_to_ptr(_g(slot))
 
 

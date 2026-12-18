@@ -94,16 +94,16 @@ did_commit = extern("pcc_gui_style_component_did_commit", (c_int64,), c_int32)
 def style_compiler_render(context) -> int:
     return 0
 
-def raw_len(text) -> int:
+def raw_len(text: int) -> int:
     n = 0
     while load_i8(text, n) != 0:
         n = n + 1
     return n
 
-def compile_text(text) -> int:
+def compile_text(text: int) -> int:
     return compile_style(text, raw_len(text))
 
-def apply_text(component: int, node: int, text) -> int:
+def apply_text(component: int, node: int, text: int) -> int:
     return apply_class(component, node, text, raw_len(text))
 
 def main() -> int:

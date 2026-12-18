@@ -75,12 +75,12 @@ def test_event_owner_freezes_callback_abis_and_component_hooks() -> None:
 
 
 _EVENT_LIFECYCLE_PROGRAM = r'''
-from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_void, extern
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, c_uint32, c_void, extern
 from pcc.unsafe import calloc, define_global_i64, function_addr, global_addr, int_to_ptr, load_i32, load_i64, load_ptr, ptr_add, ptr_is_null, ptr_to_int, stack_alloc, store_i32, store_i64
 
 kit_init = extern("pcc_kit_init", (c_int64,), c_int32)
 kit_create = extern("pcc_kit_create", (c_int64,), c_int64)
-kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_int32), c_void)
+kit_rect = extern("pcc_kit_rect", (c_int64,c_int64,c_int64,c_int64,c_int64,c_uint32), c_void)
 kit_valid = extern("pcc_kit_is_valid", (c_int64,), c_int32)
 kit_focus = extern("pcc_kit_focus", (c_int64,), c_void)
 kit_focused = extern("pcc_kit_focused", (c_int64,), c_int32)

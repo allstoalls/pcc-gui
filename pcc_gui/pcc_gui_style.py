@@ -27,7 +27,7 @@ negative-prefixed form is -6.
 
 __pcc_runtime_port__ = True
 
-from pcc.extern import c_abi_typed_export, c_int32, c_int64, extern
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_ptr, extern
 from pcc.unsafe import (
     calloc,
     define_global_i64,
@@ -179,11 +179,11 @@ def _base(name: str) -> int:
     return 0
 
 
-def _generator_at(index: int):
+def _generator_at(index: int) -> c_ptr:
     return int_to_ptr(_base("pcc_gui_style_generators") + index * GENERATOR_SIZE)
 
 
-def _dependency_at(index: int):
+def _dependency_at(index: int) -> c_ptr:
     return int_to_ptr(
         _base("pcc_gui_style_dependencies") + index * DEPENDENCY_SIZE
     )
@@ -509,7 +509,7 @@ def pcc_gui_style_generate(
     return OK
 
 
-def _operation_flags_valid(generator, namespace: int, flags: int) -> int:
+def _operation_flags_valid(generator: c_ptr, namespace: int, flags: int) -> int:
     allowed = (
         OP_NEGATIVE
         | OP_MODIFIER_NAMED
@@ -844,33 +844,33 @@ def pcc_gui_style_component_unmounted(component_id: int) -> None:
 # performs no parsing and no allocation.
 
 
-def _cache_at(index: int):
+def _cache_at(index: int) -> c_ptr:
     return int_to_ptr(
         _base("pcc_gui_style_cache_records") + index * CACHE_ENTRY_SIZE
     )
 
 
-def _cache_class_at(index: int):
+def _cache_class_at(index: int) -> c_ptr:
     return int_to_ptr(
         _base("pcc_gui_style_cache_classes") + index * CACHE_CLASS_BYTES
     )
 
 
-def _cache_operations_at(index: int):
+def _cache_operations_at(index: int) -> c_ptr:
     return int_to_ptr(
         _base("pcc_gui_style_cache_operations")
         + index * CACHE_OPERATION_CAPACITY * STYLE_OPERATION_SIZE
     )
 
 
-def _cache_namespace_dependencies_at(index: int):
+def _cache_namespace_dependencies_at(index: int) -> c_ptr:
     return int_to_ptr(
         _base("pcc_gui_style_cache_namespace_dependencies")
         + index * NAMESPACE_COUNT * CACHE_NAMESPACE_DEP_SIZE
     )
 
 
-def _cache_token_dependencies_at(index: int):
+def _cache_token_dependencies_at(index: int) -> c_ptr:
     return int_to_ptr(
         _base("pcc_gui_style_cache_token_dependencies")
         + index * CACHE_OPERATION_CAPACITY * CACHE_TOKEN_DEP_SIZE
@@ -956,7 +956,7 @@ def _candidate_hash(data, length: int) -> int:
     return value
 
 
-def _bytes_equal(left, right, length: int) -> int:
+def _bytes_equal(left: c_ptr, right, length: int) -> int:
     i = 0
     while i < length:
         if load_i8(left, i) != load_i8(right, i):
