@@ -23,7 +23,7 @@ def test_harness_module_emits_owned_linux_object(tmp_path, module, monkeypatch):
     output = tmp_path / (module + ".ll")
     compile_python(
         str(source), str(output), emit_llvm_only=True, python_library=True,
-        libpython_mode="off", backend="self", target_triple="x86_64-unknown-linux-gnu",
+        backend="self", target_triple="x86_64-unknown-linux-gnu",
     )
     ir = output.read_text(encoding="utf-8")
     data = emit_owned_object(ir, "x86_64-unknown-linux-gnu")

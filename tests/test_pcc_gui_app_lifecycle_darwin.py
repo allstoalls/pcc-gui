@@ -139,7 +139,6 @@ main()
             str(compiler_path()),
             "--backend",
             "self",
-            "--python-libpython=off",
             "--ir-scaffold=on",
             str(source),
             "-o",

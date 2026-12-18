@@ -17,7 +17,7 @@ def _compile_gui(tmp_path, target):
     output = tmp_path / "pcc_gui_cg.ll"
     compile_python(
         str(SOURCE), str(output), emit_llvm_only=True, python_library=True,
-        libpython_mode="off", backend="self", target_triple=target,
+        backend="self", target_triple=target,
     )
     return output.read_text(encoding="utf-8")
 

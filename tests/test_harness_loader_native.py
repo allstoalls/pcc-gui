@@ -28,7 +28,7 @@ def test_current_pcc1_keyed_loader_all_gc(tmp_path, pcc_py_runtime_archive):
     )
     artifact = tmp_path / "harness-keyed-loader"
     built = subprocess.run(
-        [str(compiler_path()), "--backend", "self", "--python-libpython=off",
+        [str(compiler_path()), "--backend", "self",
          "--ir-scaffold=on", str(SOURCE), "-o", str(artifact)],
         cwd=ROOT, env=env, text=True, capture_output=True, timeout=300,
     )

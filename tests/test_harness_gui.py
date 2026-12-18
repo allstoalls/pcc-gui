@@ -162,7 +162,7 @@ def test_current_pcc1_native_harness_headless(
     env["PCC_RUNTIME_ARCHIVE"] = str(pcc_py_runtime_archive)
     artifact = tmp_path / "harness-core"
     built = subprocess.run(
-        [str(compiler_path()), "--backend", "self", "--python-libpython=off",
+        [str(compiler_path()), "--backend", "self",
          "--ir-scaffold=on", str(PROJECT / "harness" / "__main__.py"), "-o", str(artifact)],
         cwd=ROOT, env=env, text=True, capture_output=True, timeout=300,
     )

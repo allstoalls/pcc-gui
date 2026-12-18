@@ -17,7 +17,7 @@ def test_lifecycle_owned_object_emission(tmp_path, target, module):
     output = tmp_path / (module + ".ll")
     compile_python(
         str(PACKAGE / (module + ".py")), str(output), emit_llvm_only=True, python_library=True,
-        libpython_mode="off", backend="self", target_triple=target,
+        backend="self", target_triple=target,
     )
     ir = output.read_text(encoding="utf-8")
     if module == "pcc_gui_app_lifecycle":

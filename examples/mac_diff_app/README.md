@@ -1,7 +1,7 @@
 # mac_diff_app — dual-pane file compare on the pcc GUI path
 
 A native macOS desktop app authored in pcc-Python, compiled with `pcc1`
-(self backend, `--python-libpython off`), rendered through a Metal
+(self backend; pcc1 never links libpython), rendered through a Metal
 `CAMetalLayer` surface with real text via `CATextLayer`.
 
 ## What it does (technical)

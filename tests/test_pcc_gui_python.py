@@ -26,7 +26,7 @@ def _compile_run(tmp_path: Path, name: str, source: str) -> int:
     src.write_text("import pcc_gui\n" + source, encoding="utf-8")
     b = subprocess.run(
         [str(compiler_path()), "--backend", "self",
-         "--python-libpython", "off", "--ir-scaffold", "on",
+         "--ir-scaffold", "on",
          str(src), "-o", str(exe)],
         capture_output=True, text=True, timeout=120,
     )

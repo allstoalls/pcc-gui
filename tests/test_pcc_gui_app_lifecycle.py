@@ -30,7 +30,6 @@ def _compile_run(
             str(compiler_path()),
             "--backend",
             "self",
-            "--python-libpython=off",
             "--ir-scaffold=on",
             str(src),
             "-o",

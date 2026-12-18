@@ -86,7 +86,6 @@ def test_declarative_canary_host_pcc(
             str(REPO / ".venv" / "bin" / "pcc"),
             "--backend",
             "self",
-            "--python-libpython=off",
             "--ir-scaffold=on",
             str(ENTRY),
             "-o",
@@ -139,7 +138,6 @@ def test_declarative_canary_current_pcc1_gc0_to_gc4(
             str(pcc1),
             "--backend",
             "self",
-            "--python-libpython=off",
             "--ir-scaffold=on",
             str(ENTRY),
             "-o",
@@ -232,7 +230,7 @@ main()
     env["PCC_PACKAGE_SITE"] = os.pathsep.join([str(PROJECT), str(REPO)])
     exe = tmp_path / "scene_text_slots"
     built = subprocess.run(
-        [str(compiler_path()), "--backend", "self", "--python-libpython", "off",
+        [str(compiler_path()), "--backend", "self",
          str(source), "-o", str(exe)], env=env, cwd=REPO,
         capture_output=True, text=True, timeout=120,
     )

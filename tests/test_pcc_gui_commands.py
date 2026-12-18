@@ -65,7 +65,6 @@ def _compile_run(
         (compiler if compiler is not None else [str(compiler_path())]) + [
             "--backend",
             "self",
-            "--python-libpython=off",
             "--ir-scaffold=on",
             str(src),
             "-o",

@@ -13,7 +13,6 @@ def test_coregraphics_framework_cache_is_defined_in_its_runtime_object(tmp_path)
         str(source),
         str(output),
         emit_llvm_only=True,
-        libpython_mode="off",
         python_library=True,
     )
 

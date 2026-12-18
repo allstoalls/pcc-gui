@@ -50,7 +50,7 @@ def test_mac_diff_app_smoke_truth(tmp_path: Path, pcc_py_runtime_archive: Path, 
     env["PCC_RUNTIME_ARCHIVE"] = str(pcc_py_runtime_archive)
     b = subprocess.run(
         [str(compiler_path()), "--backend", "self",
-         "--python-libpython", "off", "--ir-scaffold", "on",
+         "--ir-scaffold", "on",
          str(APP), "-o", str(exe)],
         capture_output=True, text=True, timeout=300, env=env,
     )
@@ -93,7 +93,7 @@ def test_mac_diff_app_all_diff_cases(tmp_path: Path, pcc_py_runtime_archive: Pat
     env["PCC_RUNTIME_ARCHIVE"] = str(pcc_py_runtime_archive)
     b = subprocess.run(
         [str(compiler_path()), "--backend", "self",
-         "--python-libpython", "off", "--ir-scaffold", "on",
+         "--ir-scaffold", "on",
          str(APP), "-o", str(exe)],
         capture_output=True, text=True, timeout=300, env=env,
     )
