@@ -29,7 +29,7 @@ explicit legacy compatibility wrapper that retains kernel-handler bubbling.
 
 __pcc_runtime_port__ = True
 
-from pcc.extern import c_abi_typed_export
+from pcc.extern import c_abi_typed_export, c_ptr
 from pcc.unsafe import (
     calloc,
     call_i64_i64,
@@ -512,7 +512,7 @@ def pcc_kit_rect(node_id: int, x: int, y: int, w: int, h: int, color: int) -> No
     _s4(node_id, 92, color)
 
 
-def _set_text(node_id: int, x: int, y: int, text_ptr, tlen: int, font: int, color: int) -> None:
+def _set_text(node_id: int, x: int, y: int, text_ptr: c_ptr, tlen: int, font: int, color: int) -> None:
     _s8(node_id, 32, x)
     _s8(node_id, 40, y)
     _s8(node_id, 48, tlen * 7)
@@ -525,7 +525,7 @@ def _set_text(node_id: int, x: int, y: int, text_ptr, tlen: int, font: int, colo
 
 
 @c_abi_typed_export("pcc_kit_text", "void", ("i64", "i64", "i64", "ptr", "i64", "i64", "i32"))
-def pcc_kit_text(node_id: int, x: int, y: int, text_ptr, tlen: int, font: int, color: int) -> None:
+def pcc_kit_text(node_id: int, x: int, y: int, text_ptr: c_ptr, tlen: int, font: int, color: int) -> None:
     """Borrow caller-owned bytes until replacement, type change or destruction.
 
     The caller must keep this source alive independently of the node.  Use the
@@ -1068,7 +1068,7 @@ def pcc_kit_hovered(node_id: int) -> int:
     return 0
 
 
-def _intersect(ax: int, ay: int, aw: int, ah: int, bx: int, by: int, bw: int, bh: int, out) -> int:
+def _intersect(ax: int, ay: int, aw: int, ah: int, bx: int, by: int, bw: int, bh: int, out: c_ptr) -> int:
     left = max(ax, bx)
     top = max(ay, by)
     right = min(ax + aw, bx + bw)

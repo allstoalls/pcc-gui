@@ -204,12 +204,12 @@ def _free_update_index() -> int:
     return -1
 
 
-def _discard_slots(slots, count: int) -> None:
+def _discard_slots(slots: c_ptr, count: int) -> None:
     if count > 0 and not ptr_is_null(slots):
         _component_discard(slots, count)
 
 
-def _copy_owned_slots(source, destination, count: int) -> int:
+def _copy_owned_slots(source: c_ptr, destination: c_ptr, count: int) -> int:
     i = 0
     while i < count:
         src = ptr_add(source, i * SLOT_SIZE)
@@ -233,7 +233,7 @@ def _copy_owned_slots(source, destination, count: int) -> int:
     return OK
 
 
-def _slots_equal(left, right, count: int) -> int:
+def _slots_equal(left: c_ptr, right: c_ptr, count: int) -> int:
     i = 0
     while i < count:
         off = i * SLOT_SIZE
@@ -607,7 +607,7 @@ def _age_pending_lanes(record, selected_lane: int) -> None:
         lane = lane + 1
 
 
-def _apply_update(work, update) -> int:
+def _apply_update(work: c_ptr, update) -> int:
     slot_index = load_i32(update, 20)
     slot = ptr_add(work, slot_index * SLOT_SIZE)
     kind = load_i32(slot, 0)
@@ -660,7 +660,7 @@ def _apply_update(work, update) -> int:
     return OK
 
 
-def _free_run_buffers(current, work, new_base, post_base, dispositions) -> None:
+def _free_run_buffers(current: c_ptr, work: c_ptr, new_base: c_ptr, post_base: c_ptr, dispositions: c_ptr) -> None:
     if not ptr_is_null(current):
         free(current)
     if not ptr_is_null(work):

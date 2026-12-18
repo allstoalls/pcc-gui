@@ -197,7 +197,7 @@ def _message(code: int):
     return cstr("invalid gui app event transition")
 
 
-def _clear_error(error_out) -> None:
+def _clear_error(error_out: c_ptr) -> None:
     if not ptr_is_null(error_out):
         store_i32(error_out, 0, 0)
         store_i32(error_out, 4, 0)
@@ -205,7 +205,7 @@ def _clear_error(error_out) -> None:
         store_ptr(error_out, 16, null())
 
 
-def _write_error(error_out, code: int, phase: int, subject: int) -> int:
+def _write_error(error_out: c_ptr, code: int, phase: int, subject: int) -> int:
     if not ptr_is_null(error_out):
         store_i32(error_out, 0, code)
         store_i32(error_out, 4, phase)
@@ -335,7 +335,7 @@ def pcc_gui_app_lifecycle_post(
     return OK
 
 
-def _call_app(record) -> int:
+def _call_app(record: c_ptr) -> int:
     callback = _base("pcc_gui_app_lifecycle_callback")
     if callback == 0:
         return ERR_CALLBACK_FAILED
@@ -369,7 +369,7 @@ def _release_event_storage() -> None:
         free(int_to_ptr(payloads))
 
 
-def _finish_exit(exit_code: int, error_out) -> int:
+def _finish_exit(exit_code: int, error_out: c_ptr) -> int:
     # Teardown is an ownership transaction, not a short-circuit chain.  Record
     # the first failing owner but continue through every later owner so a
     # callback failure cannot leak another subsystem's handles.
@@ -415,7 +415,7 @@ def _finish_exit(exit_code: int, error_out) -> int:
     return OK
 
 
-def _process_event(record, error_out) -> int:
+def _process_event(record: c_ptr, error_out: c_ptr) -> int:
     kind = load_i32(record, 8)
     state = _base("pcc_gui_app_lifecycle_state_value")
     if kind == EVENT_READY:
@@ -497,7 +497,7 @@ def _process_event(record, error_out) -> int:
     )
 
 
-def _process_next(error_out) -> int:
+def _process_next(error_out: c_ptr) -> int:
     # The callback may enqueue enough events to reuse the just-consumed ring
     # slot. Its borrowed record and payload must remain stable until return.
     # These fixed-size stack arenas live in this caller, not in a helper that
@@ -519,7 +519,7 @@ def _process_next(error_out) -> int:
 
 
 @c_abi_typed_export("pcc_gui_app_lifecycle_drain", "i32", ("i32", "ptr"))
-def pcc_gui_app_lifecycle_drain(limit: int, error_out) -> int:
+def pcc_gui_app_lifecycle_drain(limit: int, error_out: c_ptr) -> int:
     _clear_error(error_out)
     if limit <= 0 or load_i64(global_addr("pcc_gui_app_lifecycle_processing"), 0) != 0:
         return _write_error(

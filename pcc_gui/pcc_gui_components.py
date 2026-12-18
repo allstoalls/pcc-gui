@@ -364,7 +364,7 @@ def _clear_error(error_out) -> None:
         store_i64(error_out, 16, 0)
 
 
-def _release_slot_buffer(slots, count: int) -> None:
+def _release_slot_buffer(slots: c_ptr, count: int) -> None:
     release_callback = _base("pcc_gui_handle_release_callback")
     i = 0
     while i < count:
@@ -377,7 +377,7 @@ def _release_slot_buffer(slots, count: int) -> None:
         i = i + 1
 
 
-def _retain_slot_buffer(slots, count: int) -> int:
+def _retain_slot_buffer(slots: c_ptr, count: int) -> int:
     retain_callback = _base("pcc_gui_handle_retain_callback")
     release_callback = _base("pcc_gui_handle_release_callback")
     i = 0
@@ -402,7 +402,7 @@ def _retain_slot_buffer(slots, count: int) -> int:
     return OK
 
 
-def _copy_slots(source, count: int):
+def _copy_slots(source: c_ptr, count: int) -> c_ptr:
     if count == 0:
         return int_to_ptr(0)
     result = calloc(count, SLOT_SIZE)
@@ -415,7 +415,7 @@ def _copy_slots(source, count: int):
     return result
 
 
-def _validate_slot_source(source, count: int) -> int:
+def _validate_slot_source(source: c_ptr, count: int) -> int:
     i = 0
     while i < count:
         slot = ptr_add(source, i * SLOT_SIZE)
@@ -655,9 +655,9 @@ def pcc_gui_component_mount(
     parent_component_id: int,
     root_node_id: int,
     callback_id: int,
-    props,
+    props: c_ptr,
     props_count: int,
-    state,
+    state: c_ptr,
     state_count: int,
 ) -> int:
     if parent_component_id >= 0 and _component_index(parent_component_id) < 0:
@@ -876,7 +876,7 @@ def pcc_gui_component_state_slot_value(component_id: int, slot: int) -> int:
     "pcc_gui_component_state_snapshot", "i32", ("i64", "ptr", "i32")
 )
 def pcc_gui_component_state_snapshot(
-    component_id: int, snapshot_out, capacity: int
+    component_id: int, snapshot_out: c_ptr, capacity: int
 ) -> int:
     index = _component_index(component_id)
     if index < 0:
@@ -895,7 +895,7 @@ def pcc_gui_component_state_snapshot(
 
 
 @c_abi_typed_export("pcc_gui_component_state_discard", "i32", ("ptr", "i32"))
-def pcc_gui_component_state_discard(snapshot, count: int) -> int:
+def pcc_gui_component_state_discard(snapshot: c_ptr, count: int) -> int:
     if count < 0 or count > MAX_STATE_SLOTS:
         return ERR_CAPACITY
     if count > 0 and ptr_is_null(snapshot):
@@ -1165,7 +1165,7 @@ def _write_effect(
     store_i64(effect, 40, payload)
 
 
-def _discard_staged(nodes, slots, modes, count: int) -> None:
+def _discard_staged(nodes: c_ptr, slots: c_ptr, modes: c_ptr, count: int) -> None:
     i = 0
     while i < count:
         mode = load_i32(modes, i * 4)
@@ -1179,7 +1179,7 @@ def _discard_staged(nodes, slots, modes, count: int) -> None:
         i = i + 1
 
 
-def _free_work(nodes, slots, modes, retired) -> None:
+def _free_work(nodes: c_ptr, slots: c_ptr, modes: c_ptr, retired: c_ptr) -> None:
     if not ptr_is_null(nodes):
         free(nodes)
     if not ptr_is_null(slots):
