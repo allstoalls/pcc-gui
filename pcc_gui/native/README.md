@@ -40,25 +40,29 @@ archive and does not build or replace the shared compiler.
 `pcc_gui/pcc_gui_metal_window.py` implements the window half of this bridge in
 pcc-Python, with the same C ABI names, arguments and status codes: create,
 show, run-loop pump, render, offscreen render, size, click polling, closed and
-focus queries, capture, close and the last-error copy. It opens libobjc and the
-AppKit, Foundation, QuartzCore and Metal frameworks through the dynamic loader
-and sends every message as a literal-signature `call_c_abi`. The close observer
-is a class built at run time whose method is a pcc function. The Metal shader
-draws one instanced quad per rectangle from the caller's i64 records and RGBA
-bytes. No Objective-C source, prebuilt bridge or external compiler is involved.
+focus queries, capture, window text, close and the last-error copy. Window text
+keeps the bridge's 512 slots: chrome slots below 20 are text layers on the
+Metal surface, the others selectable text fields with an optional UTF-8
+highlight. It opens libobjc and the AppKit, Foundation, QuartzCore, Metal and
+CoreGraphics frameworks through the dynamic loader and sends every message as
+a literal-signature `call_c_abi`. The close observer is a class built at run
+time whose method is a pcc function. The Metal shader draws one instanced quad
+per rectangle from the caller's i64 records and RGBA bytes. No Objective-C source, prebuilt bridge or external compiler is involved.
 
 `tests/test_pcc_gui_python_window_darwin.py` compiles
 `tests/fixtures/python_metal_window.py` with pcc1 alone and checks that the
 executable contains no Objective-C class or category sections. The fixture
 ports the clang focus oracle above (two windows per cycle, activation, hiding,
 NULL outputs, worker-thread rejection and weak deallocation checks after close)
-and adds an offscreen pixel readback and a click delivered through the event
-pump. Its probes in `tests/fixtures/metal_window_probe.py` are test-only.
+and adds an offscreen pixel readback, a click delivered through the event
+pump, and chrome and document text with a highlight in every cycle. Its probes
+in `tests/fixtures/metal_window_probe.py` are test-only. The Harness desktop
+window links these functions directly and loads no library.
 
-Panes, window text, the open panel, lifecycle delegates, CoreGraphics
-presentation, the document host and the native services below remain in
-Objective-C. Every existing consumer loads them from the clang-built dylib by
-handle, so the framework's same-named exports do not rebind those consumers.
+Panes, the open panel, lifecycle delegates, CoreGraphics presentation, the
+document host and the native services below remain in Objective-C. Every
+existing consumer loads them from the clang-built dylib by handle, so the
+framework's same-named exports do not rebind those consumers.
 
 ## Clipboard text leases
 

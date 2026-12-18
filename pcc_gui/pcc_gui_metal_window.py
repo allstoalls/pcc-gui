@@ -21,11 +21,17 @@ The C ABI keeps the bridge's names, arguments and status codes:
   pcc_gui_metal_window_is_closed(window) -> 1 closed, 0 live, -1 wrong thread
   pcc_gui_metal_window_focus_state(window, key_out, active_out)
   pcc_gui_metal_window_capture(window, path) -> 0 after writing a PNG
+  pcc_gui_metal_window_text(window, text, params, length, font, color)
   pcc_gui_metal_window_close(window) -> 0, or -1 for NULL
   pcc_gui_metal_render_copy_last_error(out, capacity)
 
 ``rects`` holds ``count`` records of four i64 words (x, y, width, height) in
 top-left window points; ``colors`` holds ``count`` RGBA byte quadruples.
+Window text places ``length`` UTF-8 bytes in one of 512 slots; ``params``
+holds i64 words slot, x, y and, for document slots, a highlighted byte range
+(start, length). Slots below 20 are chrome: layers on the Metal surface that
+let clicks through. The others are selectable text fields, changed only when
+their text changes so a redraw keeps the user's selection.
 Every call belongs to the main thread, as AppKit requires. The created window
 owns one retain that ``close`` releases exactly once; a closed handle must not
 be used again. Like the bridge, the Metal surface follows the most recently
@@ -85,6 +91,15 @@ define_global_i64("pcc_gui_metal_error", 0)
 define_global_i64("pcc_gui_metal_windows", 0)
 define_global_i64("pcc_gui_metal_window_slots", 0)
 define_global_i64("pcc_gui_metal_observer", 0)
+# Window text: slot tables and the entry points only text needs.
+define_global_i64("pcc_gui_metal_text_layers", 0)
+define_global_i64("pcc_gui_metal_text_fields", 0)
+define_global_i64("pcc_gui_cg_color_create_fn", 0)
+define_global_i64("pcc_gui_cg_color_release_fn", 0)
+define_global_i64("pcc_gui_ns_foreground_attribute", 0)
+define_global_i64("pcc_gui_ns_background_attribute", 0)
+define_global_i64("pcc_gui_ns_font_attribute", 0)
+define_global_i64("pcc_gui_ns_font_weight_regular", 0)
 
 _ERROR_BYTES = 512
 _WINDOW_SLOTS = 16
@@ -95,6 +110,10 @@ _EVENT_MOUSE_MOVED = 5
 _EVENT_MOUSE_ENTERED = 8
 _EVENT_MOUSE_EXITED = 9
 _EVENT_CURSOR_UPDATE = 17
+_TEXT_SLOTS = 512
+_CHROME_SLOTS = 20
+_UTF8 = 4
+_LINE_BREAK_BY_CLIPPING = 2
 
 # ---- Objective-C runtime ----------------------------------------------------
 
@@ -223,6 +242,27 @@ def _send_set_rect(target: c_ptr, name: c_ptr, rect: c_ptr) -> None:
 def _send_set_size(target: c_ptr, name: c_ptr, width: float, height: float) -> None:
     call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "void", ("ptr", "ptr", "{f64,f64}"),
                (target, _sel(name), (width, height)), None)
+
+
+def _send_set_frame(target: c_ptr, x: float, y: float, width: float, height: float) -> None:
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "void", ("ptr", "ptr", "{f64,f64,f64,f64}"),
+               (target, _sel(cstr("setFrame:")), (x, y, width, height)), None)
+
+
+def _send_f(target: c_ptr, name: c_ptr, value: float) -> None:
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "void", ("ptr", "ptr", "f64"), (target, _sel(name), value), None)
+
+
+def _send_float_result(target: c_ptr, name: c_ptr) -> float:
+    out = stack_alloc(8)
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "f64", ("ptr", "ptr"), (target, _sel(name)), out)
+    return load_f64(out, 0)
+
+
+def _send_p_flag_result(target: c_ptr, name: c_ptr, arg: c_ptr) -> int:
+    out = stack_alloc(8)
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "i8", ("ptr", "ptr", "ptr"), (target, _sel(name), arg), out)
+    return load_i8(out, 0) & 1
 
 
 def _pool_push() -> c_ptr:
@@ -878,6 +918,246 @@ def pcc_gui_metal_window_capture(window: c_ptr, path: c_ptr) -> int:
     return 0
 
 
+# ---- window text -------------------------------------------------------------
+
+def _text_open() -> int:
+    """Resolve the slot tables and text entry points once; 0 when complete."""
+    if not ptr_is_null(global_load_ptr("pcc_gui_metal_text_fields")):
+        return 0
+    appkit = dynamic_library_open(cstr("/System/Library/Frameworks/AppKit.framework/AppKit"))
+    graphics = dynamic_library_open(cstr("/System/Library/Frameworks/CoreGraphics.framework/CoreGraphics"))
+    create = _symbol(graphics, cstr("CGColorCreateGenericRGB"))
+    release = _symbol(graphics, cstr("CGColorRelease"))
+    foreground = _symbol(appkit, cstr("NSForegroundColorAttributeName"))
+    background = _symbol(appkit, cstr("NSBackgroundColorAttributeName"))
+    font = _symbol(appkit, cstr("NSFontAttributeName"))
+    regular = _symbol(appkit, cstr("NSFontWeightRegular"))
+    if (ptr_is_null(create) or ptr_is_null(release) or ptr_is_null(foreground)
+            or ptr_is_null(background) or ptr_is_null(font) or ptr_is_null(regular)):
+        return -1
+    layers = calloc(_TEXT_SLOTS, 8)
+    fields = calloc(_TEXT_SLOTS, 8)
+    if ptr_is_null(layers) or ptr_is_null(fields):
+        free(layers)
+        free(fields)
+        return -2
+    global_store_ptr("pcc_gui_cg_color_create_fn", create)
+    global_store_ptr("pcc_gui_cg_color_release_fn", release)
+    global_store_ptr("pcc_gui_ns_foreground_attribute", load_ptr(foreground, 0))
+    global_store_ptr("pcc_gui_ns_background_attribute", load_ptr(background, 0))
+    global_store_ptr("pcc_gui_ns_font_attribute", load_ptr(font, 0))
+    global_store_ptr("pcc_gui_ns_font_weight_regular", regular)
+    global_store_ptr("pcc_gui_metal_text_layers", layers)
+    # Published last: non-NULL fields mean the text state is complete.
+    global_store_ptr("pcc_gui_metal_text_fields", fields)
+    return 0
+
+
+def _reset_text() -> None:
+    """Release every slot; the views belong to a window that is closing."""
+    layers = global_load_ptr("pcc_gui_metal_text_layers")
+    fields = global_load_ptr("pcc_gui_metal_text_fields")
+    if ptr_is_null(fields):
+        return
+    index: int = 0
+    while index < _TEXT_SLOTS:
+        layer = load_ptr(layers, index * 8)
+        if not ptr_is_null(layer):
+            _send(layer, cstr("release"))
+            store_i64(layers, index * 8, 0)
+        field = load_ptr(fields, index * 8)
+        if not ptr_is_null(field):
+            _send(field, cstr("release"))
+            store_i64(fields, index * 8, 0)
+        index += 1
+
+
+def _utf8_string(text: c_ptr, length: int) -> c_ptr:
+    """An owned NSString of ``length`` UTF-8 bytes; NULL when they are invalid."""
+    out = stack_alloc(8)
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "ptr", ("ptr", "ptr", "ptr", "i64", "i64"),
+               (_send(_class(cstr("NSString")), cstr("alloc")), _sel(cstr("initWithBytes:length:encoding:")),
+                text, length, _UTF8), out)
+    return load_ptr(out, 0)
+
+
+def _srgb(red: float, green: float, blue: float, alpha: float) -> c_ptr:
+    out = stack_alloc(8)
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "ptr", ("ptr", "ptr", "f64", "f64", "f64", "f64"),
+               (_class(cstr("NSColor")), _sel(cstr("colorWithSRGBRed:green:blue:alpha:")), red, green, blue, alpha), out)
+    return load_ptr(out, 0)
+
+
+def _add_attribute(text: c_ptr, name: c_ptr, value: c_ptr, location: int, length: int) -> None:
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "void", ("ptr", "ptr", "ptr", "ptr", "{i64,i64}"),
+               (text, _sel(cstr("addAttribute:value:range:")), name, value, (location, length)), None)
+
+
+def _chrome_text(slot: int, text: c_ptr, length: int, font: int, x: int, y: int, view_height: float,
+                 red: float, green: float, blue: float, alpha: float) -> int:
+    """A text layer on the Metal surface, so clicks reach the drawn controls."""
+    layers = global_load_ptr("pcc_gui_metal_text_layers")
+    layer = load_ptr(layers, slot * 8)
+    if ptr_is_null(text) or length <= 0:
+        if not ptr_is_null(layer):
+            _send_flag(layer, cstr("setHidden:"), 1)
+        return 0
+    if ptr_is_null(layer):
+        layer = _send(_send(_class(cstr("CATextLayer")), cstr("layer")), cstr("retain"))
+        _send_flag(layer, cstr("setWrapped:"), 0)
+        _send_f(layer, cstr("setContentsScale:"),
+                _send_float_result(_send(_class(cstr("NSScreen")), cstr("mainScreen")), cstr("backingScaleFactor")))
+        _send_p(global_load_ptr("pcc_gui_metal_layer"), cstr("addSublayer:"), layer)
+        store_ptr(layers, slot * 8, layer)
+    string = _utf8_string(text, length)
+    if ptr_is_null(string):
+        return 3
+    _send_p(layer, cstr("setString:"), string)
+    _send(string, cstr("release"))
+    _send_f(layer, cstr("setFontSize:"), float(font))
+    out = stack_alloc(8)
+    call_c_abi(global_load_ptr("pcc_gui_cg_color_create_fn"), "ptr", ("f64", "f64", "f64", "f64"),
+               (red, green, blue, alpha), out)
+    _send_p(layer, cstr("setForegroundColor:"), load_ptr(out, 0))
+    call_c_abi(global_load_ptr("pcc_gui_cg_color_release_fn"), "void", ("ptr",), (load_ptr(out, 0),), None)
+    _send_set_frame(layer, float(x), view_height - float(y) - float(font) - 4.0, 400.0, float(font) + 6.0)
+    _send_flag(layer, cstr("setHidden:"), 0)
+    return 0
+
+
+def _highlight(field: c_ptr, text: c_ptr, string: c_ptr, start: int, span: int,
+               color: c_ptr, font: c_ptr) -> None:
+    """Show ``string`` with UTF-8 bytes [start, start + span) marked as a difference."""
+    out = stack_alloc(8)
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "ptr", ("ptr", "ptr", "ptr"),
+               (_send(_class(cstr("NSMutableAttributedString")), cstr("alloc")),
+                _sel(cstr("initWithString:")), string), out)
+    marked = load_ptr(out, 0)
+    total = _send_int_result(string, cstr("length"))
+    _add_attribute(marked, global_load_ptr("pcc_gui_ns_foreground_attribute"), color, 0, total)
+    if not ptr_is_null(font):
+        _add_attribute(marked, global_load_ptr("pcc_gui_ns_font_attribute"), font, 0, total)
+    # NSRange counts UTF-16 code units: measure the prefixes in that unit.
+    before = _utf8_string(text, start)
+    through = _utf8_string(text, start + span)
+    first: int = 0
+    if not ptr_is_null(before):
+        first = _send_int_result(before, cstr("length"))
+        _send(before, cstr("release"))
+    last = first
+    if not ptr_is_null(through):
+        last = _send_int_result(through, cstr("length"))
+        _send(through, cstr("release"))
+    if last > total:
+        last = total
+    if first <= last:
+        _add_attribute(marked, global_load_ptr("pcc_gui_ns_foreground_attribute"),
+                       _srgb(0.80, 0.10, 0.12, 1.0), first, last - first)
+        _add_attribute(marked, global_load_ptr("pcc_gui_ns_background_attribute"),
+                       _srgb(1.0, 0.80, 0.80, 1.0), first, last - first)
+    _send_p(field, cstr("setAttributedStringValue:"), marked)
+    _send(marked, cstr("release"))
+
+
+def _document_text(content: c_ptr, slot: int, text: c_ptr, params: c_ptr, length: int, font: int,
+                   x: int, y: int, view_width: float, view_height: float,
+                   red: float, green: float, blue: float, alpha: float) -> int:
+    """A selectable text field; each property changes only when it differs."""
+    fields = global_load_ptr("pcc_gui_metal_text_fields")
+    field = load_ptr(fields, slot * 8)
+    if ptr_is_null(text) or length <= 0:
+        if not ptr_is_null(field):
+            _send_flag(field, cstr("setHidden:"), 1)
+        return 0
+    if ptr_is_null(field):
+        out = stack_alloc(8)
+        call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "ptr", ("ptr", "ptr", "{f64,f64,f64,f64}"),
+                   (_send(_class(cstr("NSTextField")), cstr("alloc")), _sel(cstr("initWithFrame:")),
+                    (0.0, 0.0, 0.0, 0.0)), out)
+        field = load_ptr(out, 0)
+        if ptr_is_null(field):
+            return 3
+        _send_flag(field, cstr("setBezeled:"), 0)
+        _send_flag(field, cstr("setBordered:"), 0)
+        _send_flag(field, cstr("setDrawsBackground:"), 0)
+        _send_flag(field, cstr("setEditable:"), 0)
+        _send_flag(field, cstr("setSelectable:"), 1)
+        cell = _send(field, cstr("cell"))
+        _send_flag(cell, cstr("setUsesSingleLineMode:"), 1)
+        _send_i(cell, cstr("setLineBreakMode:"), _LINE_BREAK_BY_CLIPPING)
+        _send_p(content, cstr("addSubview:"), field)
+        # The slot owns the +1 from alloc; the content view holds its own.
+        store_ptr(fields, slot * 8, field)
+    string = _utf8_string(text, length)
+    if ptr_is_null(string):
+        return 3
+    out = stack_alloc(8)
+    call_c_abi(global_load_ptr("pcc_gui_objc_send_fn"), "ptr", ("ptr", "ptr", "f64", "f64"),
+               (_class(cstr("NSFont")), _sel(cstr("monospacedSystemFontOfSize:weight:")), float(font),
+                load_f64(global_load_ptr("pcc_gui_ns_font_weight_regular"), 0)), out)
+    wanted = load_ptr(out, 0)
+    if not ptr_is_null(wanted) and _send_p_flag_result(_send(field, cstr("font")), cstr("isEqual:"), wanted) == 0:
+        _send_p(field, cstr("setFont:"), wanted)
+    color = _srgb(red, green, blue, alpha)
+    if _send_p_flag_result(_send(field, cstr("textColor")), cstr("isEqual:"), color) == 0:
+        _send_p(field, cstr("setTextColor:"), color)
+    # Setting the same text again would clear the user's selection.
+    if _send_p_flag_result(_send(field, cstr("stringValue")), cstr("isEqualToString:"), string) == 0:
+        start = load_i64(params, 24)
+        span = load_i64(params, 32)
+        if span > 0 and start >= 0:
+            _highlight(field, text, string, start, span, color, wanted)
+        else:
+            _send_p(field, cstr("setStringValue:"), string)
+    _send(string, cstr("release"))
+    # Each field stays inside its own half, clear of the overview bar.
+    half = view_width / 2.0
+    width = view_width - float(x) - 18.0
+    if float(x) < half:
+        width = half - float(x) - 4.0
+    if width < 8.0:
+        width = 8.0
+    top = view_height - float(y) - float(font) - 6.0
+    frame = stack_alloc(32)
+    _send_rect(field, cstr("frame"), frame)
+    if (load_f64(frame, 0) != float(x) or load_f64(frame, 8) != top
+            or load_f64(frame, 16) != width or load_f64(frame, 24) != float(font) + 8.0):
+        _send_set_frame(field, float(x), top, width, float(font) + 8.0)
+    if _send_flag_result(field, cstr("isHidden")) == 1:
+        _send_flag(field, cstr("setHidden:"), 0)
+    return 0
+
+
+@c_abi_typed_export("pcc_gui_metal_window_text", "i64", ("ptr", "ptr", "ptr", "i64", "i64", "i64"))
+def pcc_gui_metal_window_text(window: c_ptr, text: c_ptr, params: c_ptr, length: int, font: int, color: int) -> int:
+    """Set or hide one slot: 2 for bad arguments, 3 for invalid UTF-8, 4 without AppKit."""
+    if ptr_is_null(window) or ptr_is_null(params):
+        return 2
+    slot = load_i64(params, 0)
+    if slot < 0 or slot >= _TEXT_SLOTS:
+        return 2
+    if pcc_gui_objc_open() != 0 or _text_open() != 0:
+        return 4
+    pool = _pool_push()
+    content = _send(window, cstr("contentView"))
+    bounds = stack_alloc(32)
+    _send_rect(content, cstr("bounds"), bounds)
+    red = float((color >> 16) & 255) / 255.0
+    green = float((color >> 8) & 255) / 255.0
+    blue = float(color & 255) / 255.0
+    alpha = float((color >> 24) & 255) / 255.0
+    x = load_i64(params, 8)
+    y = load_i64(params, 16)
+    result: int = 0
+    if slot < _CHROME_SLOTS:
+        result = _chrome_text(slot, text, length, font, x, y, load_f64(bounds, 24), red, green, blue, alpha)
+    else:
+        result = _document_text(content, slot, text, params, length, font, x, y,
+                                load_f64(bounds, 16), load_f64(bounds, 24), red, green, blue, alpha)
+    _pool_pop(pool)
+    return result
+
+
 @c_abi_typed_export("pcc_gui_metal_window_close", "i64", ("ptr",))
 def pcc_gui_metal_window_close(window: c_ptr) -> int:
     if ptr_is_null(window) or pcc_gui_objc_open() != 0:
@@ -892,6 +1172,7 @@ def pcc_gui_metal_window_close(window: c_ptr) -> int:
     # The surface belongs to this window's view tree: drop it so the next
     # window does not draw into a dead layer.
     if owns_surface == 1:
+        _reset_text()
         _replace_surface(null(), null())
         store_i64(global_addr("pcc_gui_metal_last_click"), 0, 0)
     _send(window, cstr("release"))

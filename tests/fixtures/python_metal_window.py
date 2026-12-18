@@ -25,6 +25,8 @@ is_closed = extern("pcc_gui_metal_window_is_closed", (c_rawptr,), c_int64)
 focus = extern("pcc_gui_metal_window_focus_state", (c_rawptr, c_rawptr, c_rawptr), c_int64)
 capture = extern("pcc_gui_metal_window_capture", (c_rawptr, c_str), c_int64)
 close = extern("pcc_gui_metal_window_close", (c_rawptr,), c_int64)
+text = extern("pcc_gui_metal_window_text", (c_rawptr, c_str, c_rawptr, c_int64, c_int64, c_int64), c_int64)
+text_state = extern("probe_text_state", (c_rawptr, c_str, c_rawptr), c_int64)
 finish_launching = extern("probe_finish_launching", (), c_int64)
 weak_new = extern("probe_weak_new", (c_rawptr,), c_rawptr)
 weak_alive = extern("probe_weak_alive", (c_rawptr,), c_int64)
@@ -89,6 +91,52 @@ def pixel(pixels: int, x: int, y: int) -> str:
     return "%d,%d,%d" % (load_i8(pixels, at) & 255, load_i8(pixels, at + 1) & 255, load_i8(pixels, at + 2) & 255)
 
 
+def text_counts(window: int, expected: str, out: int) -> str:
+    text_state(window, expected, out)
+    return "%d,%d,%d,%d" % (load_i64(out, 0), load_i64(out, 8), load_i64(out, 16), load_i64(out, 24))
+
+
+def place_text(window: int, params: int, out: int) -> int:
+    """A chrome label and a highlighted document line; returns 0 when both show."""
+    store_i64(params, 0, 3)
+    store_i64(params, 8, 10)
+    store_i64(params, 16, 12)
+    if text(window, "Status", params, 6, 12, 0xFF101010) != 0:
+        return 40
+    # "a\u00e9cd" is five UTF-8 bytes; bytes [1, 3) are the one UTF-16 unit at 1.
+    store_i64(params, 0, 25)
+    store_i64(params, 8, 20)
+    store_i64(params, 16, 40)
+    store_i64(params, 24, 1)
+    store_i64(params, 32, 2)
+    if text(window, "a\u00e9cd", params, 5, 12, 0xFF202020) != 0:
+        return 41
+    if text_counts(window, "a\u00e9cd", out) != "1,1,1,1":
+        print("text", text_counts(window, "a\u00e9cd", out))
+        return 42
+    # The same text again keeps the field (and its highlight) untouched.
+    store_i64(params, 24, 0)
+    store_i64(params, 32, 0)
+    if text(window, "a\u00e9cd", params, 5, 12, 0xFF202020) != 0 or text_counts(window, "a\u00e9cd", out) != "1,1,1,1":
+        return 43
+    store_i64(params, 0, 512)
+    if text(window, "x", params, 1, 12, 0) != 2 or text(0, "x", params, 1, 12, 0) != 2:
+        return 44
+    return 0
+
+
+def hide_text(window: int, params: int, out: int) -> int:
+    store_i64(params, 0, 3)
+    if text(window, "", params, 0, 12, 0) != 0:
+        return 45
+    store_i64(params, 0, 25)
+    if text(window, "", params, 0, 12, 0) != 0:
+        return 46
+    if text_counts(window, "a\u00e9cd", out) != "0,0,0,0":
+        return 47
+    return 0
+
+
 def fail(code: int) -> int:
     print("PCC_GUI_PYTHON_WINDOW_FAIL", code)
     return code
@@ -101,6 +149,8 @@ def main() -> int:
     pixels = calloc(240 * 120, 4)
     words = calloc(4, 8)
     record = calloc(3, 8)
+    params = calloc(5, 8)
+    texts = 0
     count = scene(rects, colors)
     if offscreen(rects, colors, count, 240, 120, pixels, 240 * 120 * 4) != 0:
         return fail(20)
@@ -147,11 +197,19 @@ def main() -> int:
             return fail(24)
         if render(second, rects, colors, count, 240, 120) != 0:
             return fail(25)
+        # Every cycle starts from a closed window's released slots.
+        placed = place_text(second, params, words)
+        if placed != 0:
+            return fail(placed)
+        texts += 1
         if cycle == 0 and len(sys.argv) > 1:
             pump()
             system("screencapture -x -o -l %d %s" % (window_number(second), sys.argv[1]))
             if capture(second, sys.argv[1] + ".cache.png") != 0:
                 return fail(26)
+        hidden = hide_text(second, params, words)
+        if hidden != 0:
+            return fail(hidden)
         post_click(second, 40, 50)
         pump()
         if poll_click(second, words, words + 8) != 1 or load_i64(words, 0) != 40 or load_i64(words, 8) != 50:
@@ -221,7 +279,8 @@ def main() -> int:
     free(pixels)
     free(words)
     free(record)
-    print("PCC_GUI_PYTHON_WINDOW_OK cycles=3 windows=6 rejected_worker=1 outputs_preserved=1 clicks=%d tracked=%d" % (clicks, tracked))
+    free(params)
+    print("PCC_GUI_PYTHON_WINDOW_OK cycles=3 windows=6 rejected_worker=1 outputs_preserved=1 clicks=%d tracked=%d texts=%d" % (clicks, tracked, texts))
     return 0
 
 

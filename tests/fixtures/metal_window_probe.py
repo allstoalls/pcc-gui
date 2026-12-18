@@ -60,6 +60,18 @@ def _send_flag_result(target: c_ptr, name: c_ptr) -> int:
     return load_i8(out, 0) & 1
 
 
+def _send_p(target: c_ptr, name: c_ptr, arg: c_ptr) -> c_ptr:
+    out = stack_alloc(8)
+    call_c_abi(_objc(cstr("objc_msgSend")), "ptr", ("ptr", "ptr", "ptr"), (target, _sel(name), arg), out)
+    return load_ptr(out, 0)
+
+
+def _send_p_flag(target: c_ptr, name: c_ptr, arg: c_ptr) -> int:
+    out = stack_alloc(8)
+    call_c_abi(_objc(cstr("objc_msgSend")), "i8", ("ptr", "ptr", "ptr"), (target, _sel(name), arg), out)
+    return load_i8(out, 0) & 1
+
+
 def _app() -> c_ptr:
     return _send(_class(cstr("NSApplication")), cstr("sharedApplication"))
 
@@ -184,3 +196,65 @@ def probe_focus_off_main(window: c_ptr, record: c_ptr) -> int:
     call_c_abi(dynamic_library_symbol(libc, cstr("pthread_join")), "i32", ("ptr", "ptr"),
                (load_ptr(thread, 0), null()), out)
     return load_i64(record, 8)
+
+
+def _count(array: c_ptr) -> int:
+    out = stack_alloc(8)
+    call_c_abi(_objc(cstr("objc_msgSend")), "i64", ("ptr", "ptr"), (array, _sel(cstr("count"))), out)
+    return load_i64(out, 0)
+
+
+def _item(array: c_ptr, index: int) -> c_ptr:
+    out = stack_alloc(8)
+    call_c_abi(_objc(cstr("objc_msgSend")), "ptr", ("ptr", "ptr", "i64"), (array, _sel(cstr("objectAtIndex:")), index), out)
+    return load_ptr(out, 0)
+
+
+def _is(target: c_ptr, name: c_ptr) -> int:
+    out = stack_alloc(8)
+    call_c_abi(_objc(cstr("objc_msgSend")), "i8", ("ptr", "ptr", "ptr"),
+               (target, _sel(cstr("isKindOfClass:")), _class(name)), out)
+    return load_i8(out, 0) & 1
+
+
+def _attribute_at(text: c_ptr, name: c_ptr, index: int) -> int:
+    out = stack_alloc(8)
+    call_c_abi(_objc(cstr("objc_msgSend")), "ptr", ("ptr", "ptr", "ptr", "i64", "ptr"),
+               (text, _sel(cstr("attribute:atIndex:effectiveRange:")), name, index, null()), out)
+    return 0 if ptr_is_null(load_ptr(out, 0)) else 1
+
+
+@c_abi_typed_export("probe_text_state", "i64", ("ptr", "ptr", "ptr"))
+def probe_text_state(window: c_ptr, expected: c_ptr, out: c_ptr) -> int:
+    """out: visible chrome layers, visible fields, fields showing ``expected``,
+    fields whose second UTF-16 unit alone carries a background highlight."""
+    pool = _pool_push()
+    appkit = dynamic_library_open(cstr("/System/Library/Frameworks/AppKit.framework/AppKit"))
+    background = load_ptr(dynamic_library_symbol(appkit, cstr("NSBackgroundColorAttributeName")), 0)
+    text = _send_p(_class(cstr("NSString")), cstr("stringWithUTF8String:"), expected)
+    store_i64(out, 0, 0)
+    store_i64(out, 8, 0)
+    store_i64(out, 16, 0)
+    store_i64(out, 24, 0)
+    views = _send(_send(window, cstr("contentView")), cstr("subviews"))
+    index: int = 0
+    while index < _count(views):
+        view = _item(views, index)
+        if _is(view, cstr("NSTextField")) == 1 and _send_flag_result(view, cstr("isHidden")) == 0:
+            store_i64(out, 8, load_i64(out, 8) + 1)
+            if _send_p_flag(_send(view, cstr("stringValue")), cstr("isEqualToString:"), text) == 1:
+                store_i64(out, 16, load_i64(out, 16) + 1)
+            marked = _send(view, cstr("attributedStringValue"))
+            if (_attribute_at(marked, background, 0) == 0 and _attribute_at(marked, background, 1) == 1
+                    and _attribute_at(marked, background, 2) == 0):
+                store_i64(out, 24, load_i64(out, 24) + 1)
+        layers = _send(_send(view, cstr("layer")), cstr("sublayers"))
+        inner: int = 0
+        while not ptr_is_null(layers) and inner < _count(layers):
+            layer = _item(layers, inner)
+            if _is(layer, cstr("CATextLayer")) == 1 and _send_flag_result(layer, cstr("isHidden")) == 0:
+                store_i64(out, 0, load_i64(out, 0) + 1)
+            inner += 1
+        index += 1
+    _pool_pop(pool)
+    return 0

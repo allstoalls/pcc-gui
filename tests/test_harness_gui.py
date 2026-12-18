@@ -68,6 +68,9 @@ def test_gui_source_uses_pcc_declarative_and_command_owners() -> None:
     assert '"pcc_kit_render"' in source
     assert '"pcc_gui_commands_register"' in source
     assert "pcc_gui_metal_window_create" in bridge
+    # The window is pcc-Python compiled into the program, not a loaded library.
+    assert "dynamic_library_open" not in bridge
+    assert "PCC_HARNESS_GUI_BRIDGE" not in source + bridge + launcher
     assert 'for SOURCE in "$PROJECT_DIR/harness"/*.py' in launcher
     assert '[ "$SOURCE" -nt "$OUTPUT" ]' in launcher
     assert "WebView" not in source + bridge
@@ -146,6 +149,27 @@ def test_current_pcc1_native_harness_gui() -> None:
         timeout=30,
     )
     assert "libpython" not in linkage.stdout.lower()
+    assert "libpcc_gui_metal" not in linkage.stdout
+    assert "clang" not in (PROJECT / "build.sh").read_text(encoding="utf-8")
+    sections = subprocess.run(
+        ["otool", "-l", str(artifact)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    # No class or category was compiled from Objective-C source.
+    assert "__objc_classlist" not in sections.stdout
+    assert "__objc_catlist" not in sections.stdout
+    exports = subprocess.run(
+        ["nm", "-gU", str(artifact)],
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=30,
+    )
+    for name in ("pcc_gui_metal_window_create", "pcc_gui_metal_window_render", "pcc_gui_metal_window_text"):
+        assert f"_{name}\n" in exports.stdout
 
 
 @pytest.mark.integration
