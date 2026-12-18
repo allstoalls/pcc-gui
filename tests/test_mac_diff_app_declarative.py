@@ -119,20 +119,20 @@ def test_declarative_canary_host_pcc(
 
 @pytest.mark.integration
 @pytest.mark.pcc_gate(probe="pcc1")
-@pytest.mark.parametrize("gc_backend", ["0", "1", "2", "3", "4"])
-def test_declarative_canary_current_pcc1_gc0_to_gc4(
+def test_declarative_canary_current_pcc1_one_collector(
     tmp_path: Path,
     pcc_py_runtime_archive: Path,
-    gc_backend: str,
 ) -> None:
+    """pcc runs one collector and no longer reads PCC_GC_BACKEND (core
+    compiler contract, 2026-11-24); the canary reports that collector, 0."""
     pcc1 = compiler_path()
     if pcc1 is None:
         pytest.fail("current pcc1 is required for the declarative GUI canary")
-    exe = tmp_path / f"mac_diff_declarative_pcc1_gc{gc_backend}"
+    exe = tmp_path / "mac_diff_declarative_pcc1"
     env = dict(os.environ)
     env.pop("LC_ALL", None)
+    env.pop("PCC_GC_BACKEND", None)
     env["PCC_RUNTIME_ARCHIVE"] = str(pcc_py_runtime_archive)
-    env["PCC_GC_BACKEND"] = gc_backend
     built = subprocess.run(
         [
             str(pcc1),
@@ -159,7 +159,7 @@ def test_declarative_canary_current_pcc1_gc0_to_gc4(
         timeout=60,
     )
     assert ran.returncode == 0, ran.stdout + ran.stderr
-    _assert_trace(ran.stdout, gc_backend)
+    _assert_trace(ran.stdout, "0")
 
 
 @pytest.mark.integration

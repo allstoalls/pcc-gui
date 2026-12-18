@@ -15,8 +15,8 @@ A native macOS desktop app authored in pcc-Python, compiled with `pcc1`
 - The same source drives queued cross-lane reducer work, targeted listeners,
   phased effects, compiled style candidates, typed commands/state and the
   cancellable/exactly-once application exit lifecycle.
-- `declarative_headless.py` is the deterministic host/current-pcc1 GC0..4
-  canary; `app.py` is the canonical native bridge entrypoint.
+- `declarative_headless.py` is the deterministic host/current-pcc1
+  one-collector canary; `app.py` is the canonical native bridge entrypoint.
 
 ## Layout
 
@@ -40,7 +40,7 @@ The installed v84 baseline does not recognize the current `c_rawptr` argv ABI.
 Full application qualification requires the newer core compiler; use `PCC1`
 only for an explicitly selected candidate. The current host compiler has passed
 both native window cases and the headless canary, with self backend and
-libpython off; that is separate from installed-pcc1 GC0..4 acceptance.
+libpython off; that is separate from installed-pcc1 acceptance.
 
 
 ```bash
