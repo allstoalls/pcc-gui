@@ -19,6 +19,7 @@ from . import pcc_gui_image  # noqa: F401
 from . import pcc_gui_ipc  # noqa: F401
 from . import pcc_gui_kit  # noqa: F401
 from . import pcc_gui_layout  # noqa: F401
+from . import pcc_gui_metal_window  # noqa: F401
 from . import pcc_gui_scheduler  # noqa: F401
 from . import pcc_gui_style  # noqa: F401
 from . import pcc_gui_text  # noqa: F401

@@ -35,6 +35,31 @@ weak release checks after bounded native close processing. Each observer must
 have its own Objective-C `__weak` declaration. The test supplies no PCC runtime
 archive and does not build or replace the shared compiler.
 
+## pcc-Python window owner
+
+`pcc_gui/pcc_gui_metal_window.py` implements the window half of this bridge in
+pcc-Python, with the same C ABI names, arguments and status codes: create,
+show, run-loop pump, render, offscreen render, size, click polling, closed and
+focus queries, capture, close and the last-error copy. It opens libobjc and the
+AppKit, Foundation, QuartzCore and Metal frameworks through the dynamic loader
+and sends every message as a literal-signature `call_c_abi`. The close observer
+is a class built at run time whose method is a pcc function. The Metal shader
+draws one instanced quad per rectangle from the caller's i64 records and RGBA
+bytes. No Objective-C source, prebuilt bridge or external compiler is involved.
+
+`tests/test_pcc_gui_python_window_darwin.py` compiles
+`tests/fixtures/python_metal_window.py` with pcc1 alone and checks that the
+executable contains no Objective-C class or category sections. The fixture
+ports the clang focus oracle above (two windows per cycle, activation, hiding,
+NULL outputs, worker-thread rejection and weak deallocation checks after close)
+and adds an offscreen pixel readback and a click delivered through the event
+pump. Its probes in `tests/fixtures/metal_window_probe.py` are test-only.
+
+Panes, window text, the open panel, lifecycle delegates, CoreGraphics
+presentation, the document host and the native services below remain in
+Objective-C. Every existing consumer loads them from the clang-built dylib by
+handle, so the framework's same-named exports do not rebind those consumers.
+
 ## Clipboard text leases
 
 The canonical bridge includes `pcc_gui_clipboard.inc`; consumers use
