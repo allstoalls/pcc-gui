@@ -109,6 +109,23 @@ int main(void) {
     data = encode();
     assert(pcc_gui_document_present_with_password(window, data.bytes, data.length, 3) == 0);
     assert(!field.superview && !field.stringValue.length);
+    void (^grid)(NSArray *, double, double) = ^(NSArray *rules, double x, double y) {
+      NSArray *base = @[rule(@"display", @"grid"), rule(@"height", @"100%")];
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], [base arrayByAddingObjectsFromArray:rules]),
+        node(2, 1, @"button", @[], @[rule(@"width", @"80px"), rule(@"height", @"40px")])
+      ];
+      NSData *frame = encode();
+      assert(pcc_gui_document_present(window, frame.bytes, frame.length) == 0);
+      double rect[4];
+      assert(pcc_gui_document_rect(window, 2, rect) == 0);
+      assert(rect[0] == x && rect[1] == y && rect[2] == 80 && rect[3] == 40);
+    };
+    grid(@[rule(@"place-items", @"center")], 110, 80);
+    grid(@[rule(@"place-items", @"start center")], 110, 0);
+    grid(@[rule(@"place-items", @"center"), rule(@"justify-items", @"start")], 0, 80);
+    grid(@[rule(@"align-items", @"start"), rule(@"place-items", @"center")], 110, 80);
     pcc_gui_metal_window_close(window);
     assert(pcc_gui_metal_window_is_closed(window) == 1);
     assert(pcc_gui_document_node_count(window) == -1);

@@ -529,6 +529,17 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
              *value = pcc_doc_resolve(row[@"value"], style, 0);
     if ([name hasPrefix:@"--"])
       continue;
+    if ([name isEqual:@"place-items"]) {
+      NSArray<NSString *> *axes = pcc_doc_words(value);
+      if ([value isEqual:@"inherit"]) {
+        style[@"align-items"] = parent.style[@"align-items"];
+        style[@"justify-items"] = parent.style[@"justify-items"];
+      } else if (axes.count == 1 || axes.count == 2) {
+        style[@"align-items"] = axes.firstObject;
+        style[@"justify-items"] = axes.lastObject;
+      }
+      continue;
+    }
     if ([value isEqual:@"inherit"]) {
       if (parent.style[name])
         style[name] = parent.style[name];
