@@ -130,7 +130,7 @@ int main(int argc, const char **argv) {
     NSLock *lock = [NSLock new];
     NSMutableData *buffer = [NSMutableData data],
                   *diagnostic = [NSMutableData data];
-    __block BOOL overflow = NO;
+    __block BOOL overflow = NO, outputClosed = NO;
     if (snapshot) {
       NSData *cached = [NSData dataWithContentsOfFile:snapshot];
       if (cached) {
@@ -143,6 +143,7 @@ int main(int argc, const char **argv) {
     output.fileHandleForReading.readabilityHandler = ^(NSFileHandle *file) {
       NSData *data = file.availableData;
       [lock lock];
+      if (!data.length) outputClosed = YES;
       if (buffer.length + data.length <= 16 * 1024 * 1024)
         [buffer appendData:data];
       else
@@ -259,6 +260,9 @@ int main(int argc, const char **argv) {
           [buffer replaceBytesInRange:NSMakeRange(0, count + 1) withBytes:NULL length:0];
         }
       }
+      // Task termination may precede the last pipe callback. Consume every
+      // complete output line before deciding that a frame is missing.
+      BOOL drained = (!launched || outputClosed) && !line;
       [lock unlock];
       if (tooBig) { pcc_gui_document_status(handle, "Renderer output exceeded limit."); break; }
       if (line) {
@@ -458,7 +462,7 @@ int main(int argc, const char **argv) {
           }
         }
       }
-      if (awaitingFrame && !task.running && !line) {
+      if (awaitingFrame && drained) {
         [navigationSpinner stopAnimation:nil];
         [navigationSpinner removeFromSuperview];
         waitingForNavigation = NO;
@@ -472,10 +476,10 @@ int main(int argc, const char **argv) {
         [document addSubview:navigationSpinner];
         [navigationSpinner startAnimation:nil];
       }
-      if (clicks && once && presented && (!task.running || -start.timeIntervalSinceNow > 200) && exercised > generation-1) {
+      if (clicks && once && presented && (drained || -start.timeIntervalSinceNow > 200) && exercised > generation-1) {
         presented = NO; break;
       }
-      if (!presented && !task.running && -start.timeIntervalSinceNow > 2) {
+      if (!presented && drained && -start.timeIntervalSinceNow > 2) {
         [spinner stopAnimation:nil];
         loading.stringValue = @"Renderer stopped before a document was ready. "
                               @"See the diagnostic log.";
@@ -488,7 +492,7 @@ int main(int argc, const char **argv) {
         if (once)
           break;
       }
-      [NSThread sleepForTimeInterval:.01];
+      if (!line) [NSThread sleepForTimeInterval:.01];
     }}
     stopRenderer(task, launched, clicks ? commands : nil, output, errors);
     if (receipt) {
