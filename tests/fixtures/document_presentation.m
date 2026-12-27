@@ -145,6 +145,24 @@ int main(void) {
     };
     card(@"column", 80, 60);
     card(@"row", 140, 30);
+    NSMutableDictionary *textNode = [node(2, 1, @"", @[], @[]) mutableCopy];
+    textNode[@"name"] = @"#text";
+    textNode[@"text"] = @"first\nsecond";
+    form[@"nodes"] = @[
+      node(0, -1, @"", @[@1], @[]),
+      node(1, 0, @"div", @[@2], @[rule(@"white-space", @"pre-wrap"),
+                                  rule(@"line-height", @"18px"), rule(@"max-width", @"90px")]),
+      textNode
+    ];
+    data = encode();
+    assert(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    assert(pcc_gui_document_rect(window, 1, box) == 0);
+    assert(box[2] == 90 && box[3] == 36);
+    textNode[@"text"] = @"a long sentence with several words that must wrap within the same box";
+    data = encode();
+    assert(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    assert(pcc_gui_document_rect(window, 1, box) == 0);
+    assert(box[2] == 90 && box[3] > 36 && fmod(box[3], 18) == 0);
     pcc_gui_metal_window_close(window);
     assert(pcc_gui_metal_window_is_closed(window) == 1);
     assert(pcc_gui_document_node_count(window) == -1);

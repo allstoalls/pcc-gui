@@ -291,7 +291,8 @@ static void pcc_doc_runs(PCCDocumentNode *n, NSMutableAttributedString *text) {
     return;
   NSString *value = n.source[@"text"];
   if ([n.source[@"name"] isEqual:@"#text"] && value.length) {
-    value = [value
+    if (![n.style[@"white-space"] isEqual:@"pre-wrap"])
+      value = [value
         stringByReplacingOccurrencesOfString:@"\\s+"
                                   withString:@" "
                                      options:NSRegularExpressionSearch
@@ -327,6 +328,26 @@ static CGFloat pcc_doc_edge(PCCDocumentNode *n, NSString *kind, NSString *side,
       n.style[[NSString stringWithFormat:@"%@-%@", kind, side]], basis,
       n.fontSize, 0);
 }
+// Share line boundaries between intrinsic sizing and painting. Core Text
+// keeps composed characters together and honors explicit line breaks.
+static NSArray<NSValue *> *pcc_doc_lines(PCCDocumentNode *n,
+                                         NSAttributedString *text, CGFloat width) {
+  if (![n.style[@"white-space"] isEqual:@"pre-wrap"] || text.length == 0)
+    return @[[NSValue valueWithRange:NSMakeRange(0, text.length)]];
+  CTTypesetterRef setter = CTTypesetterCreateWithAttributedString(
+      (__bridge CFAttributedStringRef)text);
+  NSMutableArray<NSValue *> *lines = [NSMutableArray array];
+  NSUInteger start = 0;
+  while (start < text.length) {
+    CFIndex count = CTTypesetterSuggestLineBreak(setter, start, MAX(1, width));
+    if (count <= 0)
+      count = [text.string rangeOfComposedCharacterSequenceAtIndex:start].length;
+    [lines addObject:[NSValue valueWithRange:NSMakeRange(start, count)]];
+    start += count;
+  }
+  CFRelease(setter);
+  return lines;
+}
 static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
   if (n.hidden)
     return NSZeroSize;
@@ -344,8 +365,12 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
     NSMutableAttributedString *text =
         [[NSMutableAttributedString alloc] initWithString:@""];
     pcc_doc_runs(n, text);
-    w = text.size.width;
-    h = n.lineHeight;
+    NSArray<NSValue *> *lines = pcc_doc_lines(n, text, available);
+    for (NSValue *part in lines)
+      w = MAX(w, [text attributedSubstringFromRange:part.rangeValue].size.width);
+    if ([n.style[@"white-space"] isEqual:@"pre-wrap"])
+      w = MIN(available, ceil(w));
+    h = n.lineHeight * lines.count;
   } else {
     BOOL flex = [n.style[@"display"] isEqual:@"flex"] ||
                 [n.style[@"display"] isEqual:@"inline-flex"];
@@ -691,24 +716,29 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
       NSRect box = pcc_doc_inner(n);
       BOOL centered = [n.style[@"text-align"] isEqual:@"center"] ||
                       [n.style[@"justify-content"] isEqual:@"center"];
+      NSArray<NSValue *> *lines = pcc_doc_lines(n, text, box.size.width);
       CGFloat lineY = box.origin.y;
       if ([n.style[@"align-items"] isEqual:@"center"])
-        lineY += (box.size.height - n.lineHeight) / 2;
-      CTLineRef line = CTLineCreateWithAttributedString(
-          (__bridge CFAttributedStringRef)text);
-      CGFloat ascent = 0, descent = 0, leading = 0;
-      double width =
-          CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
-      CGFloat baseline = lineY + (n.lineHeight - ascent - descent) / 2 + ascent;
-      CGContextRef context = NSGraphicsContext.currentContext.CGContext;
-      CGContextSaveGState(context);
-      CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
-      CGContextSetTextPosition(
-          context, box.origin.x + (centered ? (box.size.width - width) / 2 : 0),
-          baseline);
-      CTLineDraw(line, context);
-      CGContextRestoreGState(context);
-      CFRelease(line);
+        lineY += (box.size.height - n.lineHeight * lines.count) / 2;
+      for (NSValue *part in lines) {
+        NSAttributedString *fragment = [text attributedSubstringFromRange:part.rangeValue];
+        CTLineRef line = CTLineCreateWithAttributedString(
+            (__bridge CFAttributedStringRef)fragment);
+        CGFloat ascent = 0, descent = 0, leading = 0;
+        double width =
+            CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
+        CGFloat baseline = lineY + (n.lineHeight - ascent - descent) / 2 + ascent;
+        CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+        CGContextSaveGState(context);
+        CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
+        CGContextSetTextPosition(
+            context, box.origin.x + (centered ? (box.size.width - width) / 2 : 0),
+            baseline);
+        CTLineDraw(line, context);
+        CGContextRestoreGState(context);
+        CFRelease(line);
+        lineY += n.lineHeight;
+      }
     }
   } else
     for (PCCDocumentNode *c in n.children)
