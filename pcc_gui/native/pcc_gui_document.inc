@@ -335,6 +335,8 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
           pt = pcc_doc_edge(n, @"padding", @"top", width),
           pb = pcc_doc_edge(n, @"padding", @"bottom", width);
   CGFloat w = 0, h = 0;
+  CGFloat limit = pcc_doc_length(n.style[@"max-width"], width, n.fontSize, CGFLOAT_MAX);
+  CGFloat available = MAX(0, MIN(width, limit) - pl - pr);
   if ([n.source[@"tag"] isEqual:@"img"]) {
     w = [n.source[@"attributes"][@"width"] doubleValue];
     h = [n.source[@"attributes"][@"height"] doubleValue];
@@ -345,16 +347,24 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
     w = text.size.width;
     h = n.lineHeight;
   } else {
+    BOOL flex = [n.style[@"display"] isEqual:@"flex"] ||
+                [n.style[@"display"] isEqual:@"inline-flex"];
+    BOOL row = flex && ![n.style[@"flex-direction"] isEqual:@"column"];
+    CGFloat gap = flex ? pcc_doc_length(n.style[@"gap"], row ? available : 0, n.fontSize, 0) : 0;
+    NSUInteger count = 0;
     for (PCCDocumentNode *c in n.children) {
-      if (c.hidden)
+      if (c.hidden || ([c.source[@"name"] isEqual:@"#text"] &&
+                       !pcc_doc_trim(c.source[@"text"]).length))
         continue;
-      NSSize size = pcc_doc_measure(c, MAX(0, width - pl - pr));
-      w = MAX(w, size.width);
-      h += size.height + pcc_doc_edge(c, @"margin", @"top", width) +
-           pcc_doc_edge(c, @"margin", @"bottom", width);
+      NSSize size = pcc_doc_measure(c, available);
+      CGFloat height = size.height + pcc_doc_edge(c, @"margin", @"top", available) +
+                       pcc_doc_edge(c, @"margin", @"bottom", available);
+      CGFloat space = count++ ? gap : 0;
+      w = row ? w + space + size.width : MAX(w, size.width);
+      h = row ? MAX(h, height) : h + space + height;
     }
   }
-  w = pcc_doc_length(n.style[@"width"], width, n.fontSize, w + pl + pr);
+  w = MIN(limit, pcc_doc_length(n.style[@"width"], width, n.fontSize, w + pl + pr));
   h = pcc_doc_length(n.style[@"height"], 0, n.fontSize, h + pt + pb);
   return NSMakeSize(MAX(0, w), MAX(0, h));
 }
@@ -483,6 +493,7 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
     if ([c.source[@"tag"] isEqual:@"html"] ||
         [c.source[@"tag"] isEqual:@"body"])
       h = box.size.height;
+    w = MIN(w, pcc_doc_length(c.style[@"max-width"], box.size.width, c.fontSize, CGFLOAT_MAX));
     pcc_doc_layout(c, NSMakeRect(box.origin.x, y + top, w, h));
     y += top + h + bottom;
   }

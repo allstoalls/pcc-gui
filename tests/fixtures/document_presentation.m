@@ -126,6 +126,25 @@ int main(void) {
     grid(@[rule(@"place-items", @"start center")], 110, 0);
     grid(@[rule(@"place-items", @"center"), rule(@"justify-items", @"start")], 0, 80);
     grid(@[rule(@"align-items", @"start"), rule(@"place-items", @"center")], 110, 80);
+    void (^card)(NSString *, double, double) = ^(NSString *axis, double w, double h) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"display", @"grid"), rule(@"height", @"100%"),
+                                  rule(@"place-items", @"center")]),
+        node(2, 1, @"div", @[@3, @4], @[rule(@"display", @"flex"), rule(@"gap", @"10px"),
+                                       rule(@"max-width", @"140px"), rule(@"flex-direction", axis)]),
+        node(3, 2, @"div", @[], @[rule(@"width", @"80px"), rule(@"height", @"30px")]),
+        node(4, 2, @"div", @[], @[rule(@"width", @"60px"), rule(@"height", @"20px")])
+      ];
+      NSData *frame = encode();
+      assert(pcc_gui_document_present(window, frame.bytes, frame.length) == 0);
+      double rect[4];
+      assert(pcc_gui_document_rect(window, 2, rect) == 0);
+      assert(rect[2] == w && rect[3] == h);
+      assert(rect[0] == (300-w)/2 && rect[1] == (200-h)/2);
+    };
+    card(@"column", 80, 60);
+    card(@"row", 140, 30);
     pcc_gui_metal_window_close(window);
     assert(pcc_gui_metal_window_is_closed(window) == 1);
     assert(pcc_gui_document_node_count(window) == -1);
