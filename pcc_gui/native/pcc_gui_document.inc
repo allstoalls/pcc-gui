@@ -81,23 +81,55 @@ static CGFloat pcc_doc_length(NSString *s, CGFloat basis, CGFloat font,
     return s.doubleValue * 16;
   if ([s hasSuffix:@"em"])
     return s.doubleValue * font;
-  if ([s hasPrefix:@"calc("]) {
+  if (([s hasPrefix:@"min("] || [s hasPrefix:@"max("] ||
+       [s hasPrefix:@"clamp("]) && [s hasSuffix:@")"]) {
+    BOOL clamp = [s hasPrefix:@"clamp("], minimum = [s hasPrefix:@"min("];
+    NSUInteger start = clamp ? 6 : 4;
+    NSMutableArray *values = [NSMutableArray array];
+    NSInteger depth = 0;
+    for (NSUInteger i = start; i < s.length; i++) {
+      unichar ch = [s characterAtIndex:i];
+      if (ch == '(') depth++;
+      if (ch == ')') depth--;
+      if ((ch == ',' && depth == 0) || i == s.length-1) {
+        NSString *term = pcc_doc_trim([s substringWithRange:NSMakeRange(start, i-start)]);
+        CGFloat value = pcc_doc_length(term, basis, font, NAN);
+        if (!isfinite(value)) return fallback;
+        [values addObject:@(value)];
+        start = i+1;
+      }
+    }
+    if (clamp) return values.count == 3 ? MAX([values[0] doubleValue],
+        MIN([values[1] doubleValue], [values[2] doubleValue])) : fallback;
+    CGFloat result = [values.firstObject doubleValue];
+    for (NSNumber *v in values)
+      result = minimum ? MIN(result, v.doubleValue) : MAX(result, v.doubleValue);
+    return result;
+  }
+  if ([s hasPrefix:@"calc("] && [s hasSuffix:@")"]) {
     NSString *body = [s substringWithRange:NSMakeRange(5, s.length - 6)];
     NSArray *parts = pcc_doc_words(body);
-    CGFloat n = 0;
-    int sign = 1;
+    CGFloat sum = 0, term = 0, sign = 1;
+    BOOL product = NO, divide = NO, haveTerm = NO;
     for (NSString *part in parts) {
-      if ([part isEqual:@"+"]) {
-        sign = 1;
-        continue;
+      if ([part isEqual:@"+"] || [part isEqual:@"-"]) {
+        if (!haveTerm || product) return fallback;
+        sum += sign * term;
+        sign = [part isEqual:@"-"] ? -1 : 1;
+        haveTerm = NO;
+      } else if ([part isEqual:@"*"] || [part isEqual:@"/"]) {
+        if (!haveTerm || product) return fallback;
+        product = YES;
+        divide = [part isEqual:@"/"];
+      } else {
+        CGFloat v = pcc_doc_length(part, basis, font, NAN);
+        if (!isfinite(v) || (product && divide && !v)) return fallback;
+        term = product ? (divide ? term / v : term * v) : v;
+        haveTerm = YES;
+        product = NO;
       }
-      if ([part isEqual:@"-"]) {
-        sign = -1;
-        continue;
-      }
-      n += sign * pcc_doc_length(part, basis, font, 0);
     }
-    return n;
+    return haveTerm && !product ? sum + sign * term : fallback;
   }
   NSScanner *scan = [NSScanner scannerWithString:s];
   double v;
@@ -175,6 +207,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSMutableArray<PCCDocumentNode *> *children;
 @property NSRect frame;
 @property BOOL hidden, hasEditor;
+@property NSImage *vector;
 @property CGFloat fontSize, lineHeight, opacity;
 @end
 @implementation PCCDocumentNode
@@ -312,11 +345,14 @@ static void pcc_doc_runs(PCCDocumentNode *n, NSMutableAttributedString *text) {
     pcc_doc_runs(child, text);
 }
 static BOOL pcc_doc_textbox(PCCDocumentNode *n) {
+  NSString *display = n.style[@"display"];
+  BOOL items = [display isEqual:@"flex"] || [display isEqual:@"inline-flex"] ||
+               [display isEqual:@"grid"];
   BOOL some = NO;
   for (PCCDocumentNode *c in n.children) {
     if (c.hidden)
       continue;
-    if (!pcc_doc_inline(c))
+    if ((items && ![c.source[@"name"] isEqual:@"#text"]) || !pcc_doc_inline(c))
       return NO;
     some = YES;
   }
@@ -348,6 +384,12 @@ static NSArray<NSValue *> *pcc_doc_lines(PCCDocumentNode *n,
   CFRelease(setter);
   return lines;
 }
+static CGFloat pcc_doc_gap(PCCDocumentNode *n, BOOL row, CGFloat basis) {
+  NSArray *gap = pcc_doc_words(n.style[@"gap"]);
+  NSString *value = n.style[row ? @"column-gap" : @"row-gap"];
+  if (!value) value = row ? gap.lastObject : gap.firstObject;
+  return pcc_doc_length(value, basis, n.fontSize, 0);
+}
 static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
   if (n.hidden)
     return NSZeroSize;
@@ -358,7 +400,7 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
   CGFloat w = 0, h = 0;
   CGFloat limit = pcc_doc_length(n.style[@"max-width"], width, n.fontSize, CGFLOAT_MAX);
   CGFloat available = MAX(0, MIN(width, limit) - pl - pr);
-  if ([n.source[@"tag"] isEqual:@"img"]) {
+  if ([n.source[@"tag"] isEqual:@"img"] || [n.source[@"tag"] isEqual:@"svg"]) {
     w = [n.source[@"attributes"][@"width"] doubleValue];
     h = [n.source[@"attributes"][@"height"] doubleValue];
   } else if (pcc_doc_textbox(n)) {
@@ -375,7 +417,7 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
     BOOL flex = [n.style[@"display"] isEqual:@"flex"] ||
                 [n.style[@"display"] isEqual:@"inline-flex"];
     BOOL row = flex && ![n.style[@"flex-direction"] isEqual:@"column"];
-    CGFloat gap = flex ? pcc_doc_length(n.style[@"gap"], row ? available : 0, n.fontSize, 0) : 0;
+    CGFloat gap = flex ? pcc_doc_gap(n, row, row ? available : 0) : 0;
     NSUInteger count = 0;
     for (PCCDocumentNode *c in n.children) {
       if (c.hidden || ([c.source[@"name"] isEqual:@"#text"] &&
@@ -390,7 +432,13 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
     }
   }
   w = MIN(limit, pcc_doc_length(n.style[@"width"], width, n.fontSize, w + pl + pr));
-  h = pcc_doc_length(n.style[@"height"], 0, n.fontSize, h + pt + pb);
+  // Percentage heights cannot resolve against an indefinite containing
+  // block during intrinsic sizing. Resolve them in the layout pass.
+  NSString *height = n.style[@"height"];
+  h = [height hasSuffix:@"%"] ? h + pt + pb
+                               : pcc_doc_length(height, 0, n.fontSize, h + pt + pb);
+  h = MAX(h, pcc_doc_length(n.style[@"min-height"], 0, n.fontSize, 0));
+  h = MIN(h, pcc_doc_length(n.style[@"max-height"], 0, n.fontSize, CGFLOAT_MAX));
   return NSMakeSize(MAX(0, w), MAX(0, h));
 }
 static NSRect pcc_doc_inner(PCCDocumentNode *n) {
@@ -402,9 +450,40 @@ static NSRect pcc_doc_inner(PCCDocumentNode *n) {
                     MAX(0, n.frame.size.width - pl - pr),
                     MAX(0, n.frame.size.height - pt - pb));
 }
+// Resolve explicit fixed and fractional tracks, including minmax(0, 1fr).
+// Keep one start coordinate per grid line so adjacent tracks share edges.
+static NSArray<NSNumber *> *pcc_doc_grid_lines(NSString *definition, CGFloat size,
+                                                CGFloat font) {
+  NSArray *tracks = pcc_doc_words(definition);
+  if (!tracks.count) return @[@0, @(size)];
+  NSMutableArray *fixed = [NSMutableArray array], *weights = [NSMutableArray array];
+  CGFloat used = 0, total = 0;
+  for (NSString *track in tracks) {
+    NSString *upper = track;
+    if ([track hasPrefix:@"minmax("] && [track hasSuffix:@")"]) {
+      NSString *body = [track substringWithRange:NSMakeRange(7, track.length - 8)];
+      upper = pcc_doc_trim([body componentsSeparatedByString:@","].lastObject);
+    }
+    BOOL fractional = [upper hasSuffix:@"fr"];
+    CGFloat weight = fractional ? MAX(0, upper.doubleValue) : 0;
+    CGFloat length = fractional ? 0 : MAX(0, pcc_doc_length(upper, size, font, 0));
+    [fixed addObject:@(length)];
+    [weights addObject:@(weight)];
+    total += weight;
+    used += length;
+  }
+  NSMutableArray *lines = [NSMutableArray arrayWithObject:@0];
+  CGFloat step = total ? MAX(0, size - used) / total : 0, cursor = 0;
+  for (NSUInteger i = 0; i < tracks.count; i++) {
+    cursor += [fixed[i] doubleValue] + step * [weights[i] doubleValue];
+    [lines addObject:@(cursor)];
+  }
+  return lines;
+}
 static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
   n.frame = frame;
-  if (n.hidden || pcc_doc_textbox(n) || [n.source[@"tag"] isEqual:@"img"])
+  if (n.hidden || pcc_doc_textbox(n) || [n.source[@"tag"] isEqual:@"img"] ||
+      [n.source[@"tag"] isEqual:@"svg"])
     return;
   NSRect box = pcc_doc_inner(n);
   NSString *display = n.style[@"display"] ?: @"block";
@@ -414,45 +493,35 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
                       pcc_doc_trim(c.source[@"text"]).length))
       [children addObject:c];
   if ([display isEqual:@"grid"]) {
-    NSArray *tracks = pcc_doc_words(n.style[@"grid-template-rows"] ?: @"1fr");
-    NSMutableArray *sizes = [NSMutableArray array];
-    CGFloat fixed = 0;
-    NSInteger flexible = 0;
-    for (NSString *track in tracks) {
-      BOOL flex = [track containsString:@"fr"];
-      CGFloat size =
-          flex ? 0 : pcc_doc_length(track, box.size.height, n.fontSize, 0);
-      [sizes addObject:@(size)];
-      fixed += size;
-      if (flex)
-        flexible++;
-    }
-    if (!sizes.count)
-      [sizes addObject:@(box.size.height)];
-    for (NSUInteger i = 0; i < tracks.count; i++)
-      if ([tracks[i] containsString:@"fr"])
-        sizes[i] = @(MAX(0, box.size.height - fixed) / MAX(1, flexible));
-    NSInteger automatic = 0;
+    NSArray<NSNumber *> *xs = pcc_doc_grid_lines(n.style[@"grid-template-columns"],
+                                                    box.size.width, n.fontSize);
+    NSArray<NSNumber *> *ys = pcc_doc_grid_lines(n.style[@"grid-template-rows"],
+                                                    box.size.height, n.fontSize);
+    NSInteger columns = xs.count - 1, rows = ys.count - 1, automatic = 0;
     for (PCCDocumentNode *c in children) {
-      NSInteger row = [c.style[@"grid-row"] integerValue] - 1;
-      if (row < 0)
-        row = automatic++;
-      row = MAX(0, MIN(row, (NSInteger)sizes.count - 1));
-      CGFloat y = box.origin.y;
-      for (NSInteger j = 0; j < row; j++)
-        y += [sizes[j] doubleValue];
-      CGFloat rh = [sizes[row] doubleValue];
-      NSSize natural = pcc_doc_measure(c, box.size.width);
+      NSArray *area = [c.style[@"grid-area"] componentsSeparatedByString:@"/"];
+      NSString *col = c.style[@"grid-column"], *line = c.style[@"grid-row"];
+      NSInteger column = col ? col.integerValue : (area.count > 1 ? [area[1] integerValue] : 0);
+      NSInteger row = line ? line.integerValue : (area.count ? [area[0] integerValue] : 0);
+      row = row > 0 ? MIN(row, rows) - 1 : MIN(automatic / columns, rows - 1);
+      column = column > 0 ? MIN(column, columns) - 1 : automatic % columns;
+      BOOL span = [[col componentsSeparatedByString:@"/"].lastObject integerValue] == -1;
+      NSInteger end = span ? columns : column + 1;
+      automatic = MAX(automatic, row * columns + end);
+      CGFloat x = box.origin.x + xs[column].doubleValue;
+      CGFloat y = box.origin.y + ys[row].doubleValue;
+      CGFloat cw = xs[end].doubleValue - xs[column].doubleValue;
+      CGFloat rh = ys[row+1].doubleValue - ys[row].doubleValue;
+      NSSize natural = pcc_doc_measure(c, cw);
       BOOL center = [n.style[@"justify-items"] isEqual:@"center"];
-      CGFloat w = pcc_doc_length(c.style[@"width"], box.size.width, c.fontSize,
-                                 center ? MIN(natural.width, box.size.width)
-                                        : box.size.width);
-      BOOL stretch = [c.style[@"align-self"] isEqual:@"stretch"];
+      NSString *align = c.style[@"align-self"] ?: n.style[@"align-items"];
+      BOOL stretch = !align || [align isEqual:@"stretch"] || [align isEqual:@"normal"];
+      CGFloat w = pcc_doc_length(c.style[@"width"], cw, c.fontSize,
+                                 center ? MIN(natural.width, cw) : cw);
       CGFloat h = pcc_doc_length(c.style[@"height"], rh, c.fontSize,
                                  stretch ? rh : natural.height);
-      CGFloat x = box.origin.x + (center ? (box.size.width - w) / 2 : 0);
-      if ([n.style[@"align-items"] isEqual:@"center"] && !stretch)
-        y += (rh - h) / 2;
+      if (center) x += (cw - w) / 2;
+      if ([align isEqual:@"center"]) y += (rh - h) / 2;
       pcc_doc_layout(c, NSMakeRect(x, y, w, h));
     }
     return;
@@ -460,7 +529,7 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
   if ([display isEqual:@"flex"] || [display isEqual:@"inline-flex"]) {
     BOOL column = [n.style[@"flex-direction"] isEqual:@"column"];
     CGFloat axis = column ? box.size.height : box.size.width,
-            gap = pcc_doc_length(n.style[@"gap"], axis, n.fontSize, 0),
+            gap = pcc_doc_gap(n, !column, axis),
             fixed = gap * MAX(0, (NSInteger)children.count - 1), grow = 0;
     NSMutableArray *bases = [NSMutableArray array],
                    *grows = [NSMutableArray array];
@@ -470,12 +539,16 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
       CGFloat g = flex.count ? [flex[0] doubleValue] : 0;
       NSString *basis = flex.count > 2 ? flex[2] : nil;
       CGFloat size = pcc_doc_length(basis, axis, c.fontSize, NAN);
-      if (isnan(size))
-        size = pcc_doc_length(c.style[column ? @"height" : @"width"], axis,
-                              c.fontSize,
-                              g > 0    ? 0
-                              : column ? natural.height
-                                       : natural.width);
+      if (isnan(size)) {
+        NSString *length = c.style[column ? @"height" : @"width"];
+        // An auto-height column that is intrinsically sized must not use
+        // its own measured height to inflate a percentage-sized descendant.
+        BOOL intrinsic = column && [length hasSuffix:@"%"] &&
+                         (!n.style[@"height"] || [n.style[@"height"] isEqual:@"auto"]) &&
+                         [n.style[@"flex"] doubleValue] == 0;
+        CGFloat base = g > 0 ? 0 : column ? natural.height : natural.width;
+        size = intrinsic ? base : pcc_doc_length(length, axis, c.fontSize, base);
+      }
       [bases addObject:@(size)];
       [grows addObject:@(g)];
       fixed += size;
@@ -484,17 +557,22 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
     CGFloat offset = 0;
     if (grow == 0 && [n.style[@"justify-content"] isEqual:@"center"])
       offset = MAX(0, axis - fixed) / 2;
+    if (grow == 0 && [n.style[@"justify-content"] isEqual:@"space-between"] &&
+        children.count > 1)
+      gap += MAX(0, axis - fixed) / (children.count - 1);
     for (NSUInteger i = 0; i < children.count; i++) {
       PCCDocumentNode *c = children[i];
       CGFloat size =
           [bases[i] doubleValue] +
           (grow > 0 ? MAX(0, axis - fixed) * [grows[i] doubleValue] / grow : 0);
       NSSize natural = pcc_doc_measure(c, box.size.width);
-      BOOL center = [n.style[@"align-items"] isEqual:@"center"];
+      BOOL center = [(c.style[@"align-self"] ?: n.style[@"align-items"]) isEqual:@"center"];
       CGFloat cross = column ? box.size.width : box.size.height;
       CGFloat cs = pcc_doc_length(
           c.style[column ? @"width" : @"height"], cross, c.fontSize,
           center ? (column ? natural.width : natural.height) : cross);
+      cs = MIN(cs, pcc_doc_length(c.style[column ? @"max-width" : @"max-height"],
+                                  cross, c.fontSize, CGFLOAT_MAX));
       NSRect child =
           column ? NSMakeRect(box.origin.x + (center ? (cross - cs) / 2 : 0),
                               box.origin.y + offset, cs, size)
@@ -608,6 +686,7 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
   n.style = style;
   NSString *tag = n.source[@"tag"];
   n.hidden = parent.hidden || [style[@"display"] isEqual:@"none"] ||
+             (n.source[@"attributes"][@"hidden"] && !style[@"display"]) ||
              [@[ @"head", @"script", @"style", @"link", @"meta", @"title" ]
                  containsObject:tag];
   n.fontSize = pcc_doc_length(
@@ -619,8 +698,81 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
     n.lineHeight = n.fontSize * 1.2;
   n.opacity = (parent ? parent.opacity : 1) *
               (style[@"opacity"] ? [style[@"opacity"] doubleValue] : 1);
-  for (PCCDocumentNode *c in n.children)
+  // Inherit through the DOM parent before constructing the box tree.
+  // A display:contents node retains its identity but supplies no box.
+  NSMutableArray<PCCDocumentNode *> *boxes = [NSMutableArray array];
+  for (PCCDocumentNode *c in n.children) {
     pcc_doc_styles(c, n, depth + 1);
+    if (!c.hidden && [c.style[@"display"] isEqual:@"contents"])
+      [boxes addObjectsFromArray:c.children];
+    else
+      [boxes addObject:c];
+  }
+  n.children = boxes;
+}
+// Serialize geometric elements only. Local use references expand to the
+// matching symbol without passing URLs or arbitrary markup to the decoder.
+static NSXMLElement *pcc_doc_vector_element(PCCDocumentNode *n, NSString *tag,
+                                             NSString *color, NSUInteger depth) {
+  if (depth > 32) return nil;
+  NSXMLElement *element = [[NSXMLElement alloc] initWithName:tag];
+  for (NSString *key in @[@"viewBox", @"width", @"height", @"d", @"x", @"y",
+                          @"x1", @"y1", @"x2", @"y2", @"cx", @"cy", @"r",
+                          @"rx", @"ry", @"points", @"fill", @"stroke", @"opacity",
+                          @"fill-rule", @"stroke-width", @"stroke-linecap",
+                          @"stroke-linejoin", @"vector-effect", @"transform"]) {
+    NSString *value = n.source[@"attributes"][key];
+    if (!value) continue;
+    if ([value isEqual:@"currentColor"]) value = color;
+    if ([key isEqual:@"fill"] || [key isEqual:@"stroke"]) {
+      if (![value isEqual:@"none"] && ![value isEqual:@"black"] &&
+          ![value isEqual:@"white"] && ![value hasPrefix:@"#"]) return nil;
+    }
+    [element addAttribute:[NSXMLNode attributeWithName:key stringValue:value]];
+  }
+  for (PCCDocumentNode *child in n.children) {
+    NSString *name = child.source[@"tag"];
+    if (![@[@"g", @"path", @"rect", @"circle", @"ellipse", @"line", @"polygon",
+            @"polyline"] containsObject:name]) continue;
+    NSXMLElement *part = pcc_doc_vector_element(child, name, color, depth+1);
+    if (!part) return nil;
+    [element addChild:part];
+  }
+  return element;
+}
+static void pcc_doc_vectors(NSArray<PCCDocumentNode *> *nodes) {
+  NSMutableDictionary *symbols = [NSMutableDictionary dictionary];
+  for (PCCDocumentNode *n in nodes) {
+    NSString *key = n.source[@"attributes"][@"id"];
+    if ([n.source[@"tag"] isEqual:@"symbol"] && key.length && !symbols[key]) symbols[key] = n;
+  }
+  for (PCCDocumentNode *n in nodes) {
+    if (![n.source[@"tag"] isEqual:@"svg"] || n.hidden || NSIsEmptyRect(n.frame) ||
+        !isfinite(n.frame.size.width) || !isfinite(n.frame.size.height) ||
+        n.frame.size.width > 8192 || n.frame.size.height > 8192) continue;
+    NSColor *ink = [pcc_doc_color(n.style[@"color"] ?: @"black")
+        colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    NSString *color = [NSString stringWithFormat:@"#%02x%02x%02x",
+         (unsigned)round(ink.redComponent * 255), (unsigned)round(ink.greenComponent * 255),
+         (unsigned)round(ink.blueComponent * 255)];
+    PCCDocumentNode *source = n;
+    if (n.children.count == 1 && [n.children.firstObject.source[@"tag"] isEqual:@"use"]) {
+      NSString *href = n.children.firstObject.source[@"attributes"][@"href"];
+      if (![href hasPrefix:@"#"] || href.length < 2) continue;
+      source = symbols[[href substringFromIndex:1]];
+      if (!source) continue;
+    }
+    NSXMLElement *svg = pcc_doc_vector_element(source, @"svg", color, 0);
+    if (!svg || !svg.childCount) continue;
+    [svg addAttribute:[NSXMLNode attributeWithName:@"xmlns" stringValue:@"http://www.w3.org/2000/svg"]];
+    [svg removeAttributeForName:@"width"];
+    [svg removeAttributeForName:@"height"];
+    [svg addAttribute:[NSXMLNode attributeWithName:@"width" stringValue:@(n.frame.size.width).stringValue]];
+    [svg addAttribute:[NSXMLNode attributeWithName:@"height" stringValue:@(n.frame.size.height).stringValue]];
+    NSData *data = [svg.XMLString dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length <= 1024 * 1024)
+      n.vector = [[NSImage alloc] initWithData:data];
+  }
 }
 static NSData *pcc_doc_hex(NSString *hex) {
   if (![hex isKindOfClass:NSString.class] || hex.length % 2 ||
@@ -665,7 +817,10 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
     line.lineWidth = border;
     [line stroke];
   }
-  if ([n.source[@"tag"] isEqual:@"img"]) {
+  if ([n.source[@"tag"] isEqual:@"svg"]) {
+    [n.vector drawInRect:n.frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+               fraction:n.opacity respectFlipped:YES hints:nil];
+  } else if ([n.source[@"tag"] isEqual:@"img"]) {
     PCCDocumentImage *asset = images[n.source[@"attributes"][@"src"]];
     NSImage *image = asset.image;
     if (image) {
@@ -989,6 +1144,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     NSWindow *window = (__bridge NSWindow *)handle;
     PCCDocumentView *previous = objc_getAssociatedObject(window, &pcc_doc_key);
     pcc_doc_layout(nodes[0], window.contentView.bounds);
+    pcc_doc_vectors(nodes);
     if (index < -1 || index >= (int64_t)nodes.count) return 3;
     if (index >= 0) {
       PCCDocumentNode *node = nodes[index];
