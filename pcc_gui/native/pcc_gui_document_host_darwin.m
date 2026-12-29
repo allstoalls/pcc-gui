@@ -62,6 +62,30 @@ static void stopRenderer(NSTask *task, BOOL launched, NSPipe *commands, NSPipe *
   [errors.fileHandleForReading closeFile];
 }
 
+// Synchronous readback for a live, already-presented document. Bind the
+// reply to the requested generation and node. Signed fixed point preserves
+// subpixel dimensions without relying on the producer's floating-point ABI.
+static BOOL replyBox(void *handle, NSFileHandle *channel, NSData *line, uint32_t generation) {
+  NSString *query = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
+  NSScanner *scan = [NSScanner scannerWithString:query];
+  NSInteger frame, node;
+  PCCDocumentBox box;
+  if (![scan scanString:@"T2_BROWSER_BOX " intoString:nil] ||
+      ![scan scanInteger:&frame] || ![scan scanInteger:&node] || !scan.isAtEnd ||
+      frame != generation || node < 0 || pcc_gui_document_measure(handle, node, &box))
+    return NO;
+  double values[] = {box.x, box.y, box.width, box.height,
+                     box.left, box.top, box.right, box.bottom,
+                     box.content_width, box.content_height,
+                     box.client_width, box.client_height, box.column_gap, box.scale};
+  uint32_t record[16] = {CFSwapInt32HostToLittle(generation), CFSwapInt32HostToLittle((uint32_t)node)};
+  for (NSUInteger i = 0; i < 14; ++i) {
+    double n = values[i] * 64;
+    if (!isfinite(n) || n < INT32_MIN || n > INT32_MAX) return NO;
+    record[i+2] = CFSwapInt32HostToLittle((uint32_t)(int32_t)llround(n));
+  }
+  return [channel writeData:[NSData dataWithBytes:record length:sizeof(record)] error:nil];
+}
 int main(int argc, const char **argv) {
   @autoreleasepool {
     NSTimeInterval enteredAt = NSProcessInfo.processInfo.systemUptime;
@@ -73,6 +97,7 @@ int main(int argc, const char **argv) {
     NSArray *buttons = NSBundle.mainBundle.infoDictionary[@"TAGDocumentButtons"];
     NSString *passwordID = NSBundle.mainBundle.infoDictionary[@"TAGDocumentPasswordInput"];
     BOOL clicks = [buttons isKindOfClass:NSArray.class] && buttons.count > 0;
+    BOOL layout = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentLayout"] boolValue];
     BOOL once = NO;
     int64_t requestedWidth = 600, requestedHeight = 700;
     for (int i = 1; i < argc; i++) {
@@ -92,14 +117,17 @@ int main(int argc, const char **argv) {
         [exercise addObject:[NSString stringWithUTF8String:argv[++i]]];
       else if (strcmp(argv[i], "--exercise-password") == 0)
         [exercise addObject:@"@test-password"];
+      else if (strcmp(argv[i], "--layout") == 0)
+        layout = YES;
       else if (strcmp(argv[i], "--once") == 0)
         once = YES;
     }
+    if (layout && (clicks || snapshot)) return 2;
     if ((clicks && snapshot) || (exercise.count && (!clicks || !once))) {
       fprintf(stderr, "Click exercise requires a live interactive one-shot window.\n");
       return 2;
     }
-    if (!clicks && !snapshot) {
+    if (!layout && !clicks && !snapshot) {
       NSString *candidate =
           [resources stringByAppendingPathComponent:@"initial-frame.json"];
       if ([[NSFileManager defaultManager] fileExistsAtPath:candidate])
@@ -119,10 +147,12 @@ int main(int argc, const char **argv) {
     NSArray *catalog = catalogBytes ? [NSJSONSerialization JSONObjectWithData:catalogBytes options:0 error:nil] : nil;
     [environment removeObjectForKey:@"TAGC_FRAME_IMAGE_REFS"];
     if ([catalog isKindOfClass:NSArray.class]) environment[@"TAGC_FRAME_IMAGE_REFS"] = @"1";
+    if (layout) environment[@"PCC_DOCUMENT_LAYOUT"] = @"1";
+    else [environment removeObjectForKey:@"PCC_DOCUMENT_LAYOUT"];
     task.environment = environment;
     if (!snapshot) task.qualityOfService = NSQualityOfServiceUserInitiated;
     NSPipe *commands = [NSPipe pipe];
-    if (clicks) task.standardInput = commands;
+    if (clicks || layout) task.standardInput = commands;
     task.arguments = @[];
     NSPipe *output = [NSPipe pipe], *errors = [NSPipe pipe];
     task.standardOutput = output;
@@ -183,7 +213,7 @@ int main(int argc, const char **argv) {
     void *handle = pcc_gui_metal_window_create(loadingTitle.UTF8String,
                                                requestedWidth, requestedHeight);
     if (!handle) {
-      stopRenderer(task, launched, clicks ? commands : nil, output, errors);
+      stopRenderer(task, launched, (clicks || layout) ? commands : nil, output, errors);
       return 2;
     }
     NSWindow *window = (__bridge NSWindow *)handle;
@@ -310,6 +340,12 @@ int main(int argc, const char **argv) {
               if (presented) pcc_gui_document_status(handle, "The view could not be updated.");
               if (once) { presented = NO; break; }
             }
+        } else if (layout && line.length >= 15 && memcmp(line.bytes, "T2_BROWSER_BOX ", 15) == 0) {
+          if (!presented || !replyBox(handle, commands.fileHandleForWriting, line, generation)) {
+            fprintf(stderr, "Invalid or stale document measurement.\n");
+            presented = NO;
+            break;
+          }
         } else if (!presented) {
           NSString *phase = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
           if ([phase hasPrefix:@"t2p-browser-replay: original main IPC handlers installed"])
@@ -374,7 +410,7 @@ int main(int argc, const char **argv) {
                                                          atomically:YES];
         }
         captured = YES;
-        if (once && exercised == exercise.count)
+        if (once && !layout && exercised == exercise.count)
           break;
         if (once && clicks && exercised < exercise.count) {
           NSString *identifier = exercise[exercised++];
@@ -479,6 +515,7 @@ int main(int argc, const char **argv) {
       if (clicks && once && presented && (drained || -start.timeIntervalSinceNow > 200) && exercised > generation-1) {
         presented = NO; break;
       }
+      if (layout && once && presented && drained) break;
       if (!presented && drained && -start.timeIntervalSinceNow > 2) {
         [spinner stopAnimation:nil];
         loading.stringValue = @"Renderer stopped before a document was ready. "
@@ -486,7 +523,7 @@ int main(int argc, const char **argv) {
         if (once)
           break;
       }
-      if (-start.timeIntervalSinceNow > 180 && !presented) {
+      if (!layout && -start.timeIntervalSinceNow > 180 && !presented) {
         [spinner stopAnimation:nil];
         loading.stringValue = @"Renderer timed out.";
         if (once)
@@ -494,7 +531,7 @@ int main(int argc, const char **argv) {
       }
       if (!line) [NSThread sleepForTimeInterval:.01];
     }}
-    stopRenderer(task, launched, clicks ? commands : nil, output, errors);
+    stopRenderer(task, launched, (clicks || layout) ? commands : nil, output, errors);
     if (receipt) {
       [lock lock];
       [diagnostic writeToFile:[receipt stringByAppendingString:@".stderr"]

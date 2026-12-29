@@ -1236,6 +1236,29 @@ int32_t pcc_gui_document_rect(void *handle, int64_t index, double *xywh) {
   xywh[3] = r.size.height;
   return 0;
 }
+int32_t pcc_gui_document_measure(void *handle, int64_t index, PCCDocumentBox *box) {
+  if (!box) return 2;
+  double r[4];
+  int32_t status = pcc_gui_document_rect(handle, index, r);
+  if (status) return status;
+  NSWindow *window = (__bridge NSWindow *)handle;
+  PCCDocumentView *view = objc_getAssociatedObject(window, &pcc_doc_key);
+  PCCDocumentNode *node = view.nodes[index];
+  *box = (PCCDocumentBox){.scale = window.backingScaleFactor};
+  if (node.hidden || [node.style[@"display"] isEqual:@"contents"]) return 0;
+  box->x = r[0]; box->y = r[1]; box->width = r[2]; box->height = r[3];
+  box->left = pcc_doc_edge(node, @"padding", @"left", r[2]);
+  box->top = pcc_doc_edge(node, @"padding", @"top", r[2]);
+  box->right = pcc_doc_edge(node, @"padding", @"right", r[2]);
+  box->bottom = pcc_doc_edge(node, @"padding", @"bottom", r[2]);
+  CGFloat border = pcc_doc_length(node.style[@"border-width"], r[2], node.fontSize, 0);
+  box->client_width = MAX(0, r[2] - 2 * border);
+  box->client_height = MAX(0, r[3] - 2 * border);
+  box->content_width = MAX(0, box->client_width - box->left - box->right);
+  box->content_height = MAX(0, box->client_height - box->top - box->bottom);
+  box->column_gap = pcc_doc_gap(node, YES, box->content_width);
+  return 0;
+}
 int64_t pcc_gui_document_node_count(void *handle) {
   if (!pcc_doc_known(handle))
     return -1;

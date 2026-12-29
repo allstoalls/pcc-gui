@@ -19,5 +19,14 @@ int32_t pcc_gui_document_enable_button(void *window, int64_t node);
 int64_t pcc_gui_document_take_click(void *window);
 int32_t pcc_gui_document_status(void *window, const char *message);
 int32_t pcc_gui_document_rect(void *window, int64_t node, double *xywh);
+/* The current principal box in CSS pixels. The renderer and geometry
+ * queries share the same layout pass, including the current view bounds. */
+typedef struct {
+  double x, y, width, height;
+  double left, top, right, bottom;
+  double content_width, content_height, client_width, client_height;
+  double column_gap, scale;
+} PCCDocumentBox;
+int32_t pcc_gui_document_measure(void *window, int64_t node, PCCDocumentBox *box);
 int64_t pcc_gui_document_node_count(void *window);
 #endif

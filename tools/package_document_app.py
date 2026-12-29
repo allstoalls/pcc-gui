@@ -20,6 +20,8 @@ def package_darwin(resources, config, output, reuse):
         shutil.copytree(resources, bundle / 'Contents/Resources')
         if reuse:
             info = plistlib.loads((reuse / 'Contents/Info.plist').read_bytes())
+            if config.get('layout') and not info.get('PCCDocumentLayoutCapable'):
+                raise ValueError('A layout session needs a host with live box readback')
             if info.get('PCCDocumentProtocol') != 2:
                 # Earlier v2 hosts recorded their input protocol in this resource.
                 receipt = reuse / 'Contents/Resources/direct-preview.json'
@@ -35,10 +37,15 @@ def package_darwin(resources, config, output, reuse):
                             '-Wno-deprecated-declarations','-isysroot',sdk,'-I',str(native),
                             str(native/'pcc_gui_document_host_darwin.m'),
                             str(native/'pcc_gui_metal_render_bridge.m'),*frameworks,'-o',str(target)],check=True)
+        layout_capable = not reuse or info.get('PCCDocumentLayoutCapable', False)
+        if config.get('layout') and config.get('buttons'):
+            raise ValueError('Layout and legacy button commands require separate channels')
         info = dict(CFBundleName=config['name'], CFBundleDisplayName=config['name'],
                     CFBundleIdentifier=config['identifier'], CFBundlePackageType='APPL',
                     CFBundleExecutable=executable, CFBundleVersion='1', CFBundleShortVersionString='0.1',
                     NSHighResolutionCapable=True, NSRequiresAquaSystemAppearance=True,
+                    PCCDocumentLayoutCapable=layout_capable,
+                    PCCDocumentLayout=bool(config.get('layout')),
                     PCCDocumentProtocol=2, TAGDocumentButtons=config.get('buttons',[]))
         for key, setting in [('password_input','TAGDocumentPasswordInput'),('status','PCCDocumentStatus'),
                              ('opening_label','PCCDocumentOpeningLabel')]:

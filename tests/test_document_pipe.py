@@ -99,3 +99,50 @@ def test_boxless_parent_preserves_grid_tracks_and_local_vector(tmp_path):
     assert boxes["right"] == (516, 182, 24, 16)
     assert boxes["footer"] == (0, 380, 600, 20)
     assert capture.read_bytes().startswith(b"\x89PNG")
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit document host")
+def test_live_layout_round_trip_and_stale_generation(tmp_path):
+    resources = tmp_path / "resources"
+    resources.mkdir()
+    config = tmp_path / "app.json"
+    config.write_text(json.dumps(dict(name="Document", executable="Document", layout=True,
+                                      identifier="org.example.measured-document")))
+    app = tmp_path / "Document.app"
+    renderer = resources / "translated-renderer"
+    renderer.write_text(f"#!{sys.executable}\n" + r"""
+import json, os, struct, sys
+assert os.environ['PCC_DOCUMENT_LAYOUT'] == '1'
+def render(gen, width):
+    rules = {'display':'flex', 'width':width, 'height':'48px', 'padding':'4px 8px 8px',
+             'gap':'6px 12px', 'border':'1px solid black'}
+    nodes = [dict(index=0,parent=-1,name='#document',tag='',text='',attributes={},children=[1],styles=[]),
+             dict(index=1,parent=0,name='div',tag='div',text='',attributes={},children=[],styles=[
+                 dict(name=k,value=v,important=False,ids=0,classes=1,types=0) for k,v in rules.items()])]
+    print('T2_BROWSER_FRAME '+json.dumps(dict(schema='t2-browser-presentation-v1',width=600,height=400,nodes=nodes)))
+    print('T2_BROWSER_BOX', gen, 1, flush=True)
+    packet=sys.stdin.buffer.read(64)
+    if not packet: return
+    frame,node,*numbers=struct.unpack('<II14i', packet)
+    assert (frame,node)==(gen,1)
+    print(json.dumps([v/64 for v in numbers]),file=sys.stderr,flush=True)
+render(1,'75%')
+render(2,'211.125px')
+if os.environ.get('BAD_FRAME'):print('T2_BROWSER_BOX 1 1',flush=True)
+""")
+    renderer.chmod(0o755)
+    subprocess.run([sys.executable, ROOT / "tools/package_document_app.py", "--resources",
+                    resources, "--config", config, "--out", app], check=True, timeout=60)
+    receipt = tmp_path / "receipt.json"
+    command = [app / "Contents/MacOS/Document", "--once", "--width", "600",
+               "--height", "400", "--receipt", receipt]
+    subprocess.run(command, check=True, timeout=20)
+    first, second = [json.loads(line) for line in (tmp_path / "receipt.json.stderr").read_text().splitlines()]
+    assert first[:-1] == [0, 0, 450, 48, 8, 4, 8, 8, 432, 34, 448, 46, 12]
+    assert second[:-1] == [0, 0, 211.125, 48, 8, 4, 8, 8, 193.125, 34, 209.125, 46, 12]
+    assert first[-1] == second[-1] > 0
+    import os
+    failed = subprocess.run(command, env=dict(os.environ, BAD_FRAME='1'), timeout=20, capture_output=True)
+    assert failed.returncode == 1
+    assert b'stale document measurement' in failed.stderr
