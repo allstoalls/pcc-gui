@@ -362,6 +362,14 @@ int main(int argc, const char **argv) {
     navigationSpinner.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
     BOOL bufferedLines = NO;
     NSTimeInterval nextPump = 0;
+    // A one-shot background interaction must service synchronous layout
+    // replies even when its window is occluded. Allow normal system sleep
+    // and release the activity as soon as the exercise ends.
+    id<NSObject> exerciseActivity = nil;
+    if (backgroundExercise)
+      exerciseActivity = [NSProcessInfo.processInfo
+          beginActivityWithOptions:NSActivityUserInitiatedAllowingIdleSystemSleep
+                            reason:@"Complete the requested document interaction"];
     while (!pcc_gui_metal_window_is_closed(handle)) { @autoreleasepool {
       // The window pump can sleep for 20 ms. Service it regularly during a
       // burst, without imposing that idle delay on every line in the pipe.
@@ -663,6 +671,7 @@ int main(int argc, const char **argv) {
       }
       if (!line) [NSThread sleepForTimeInterval:.01];
     }}
+    if (exerciseActivity) [NSProcessInfo.processInfo endActivity:exerciseActivity];
     stopRenderer(task, launched, (clicks || layout) ? commands : nil, output, errors);
     if (receipt) {
       [lock lock];
