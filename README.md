@@ -24,7 +24,11 @@ Set `layout` and `events` to true in the configuration for live input.
 A renderer can synchronously measure its last document before yielding
 the input pipe. For a one-shot AppKit test, add `--once --exercise-events
 STEPS.json --receipt RESULT`. Use `--background-exercise` to leave the
-current application in front. The exercise still creates a real window.
+current application in front. The exercise creates a real window that
+ignores external mouse input. Each scripted action must produce the
+expected target and event kind. Insertions must also match the requested
+UTF-16 text. A test requesting a particular display scale fails if the
+window changes its backing scale or viewport during the run.
 
 A frame can report a collapsed selection with an optional field such as
 `"caret": {"host": 1, "node": 2, "offset": 3, "active": true}`. The host
@@ -50,6 +54,9 @@ opacity and corner metrics. The report omits text. The regular frame
 receipt and capture can contain the document itself. Use isolated test data.
 A background exercise can request a physical display with `--display-scale 1`
 or `--display-scale 2`. Check the recorded scale when comparing a capture.
+Moving a live document between displays recomputes its line and border
+geometry. A positive border narrower than a device pixel occupies one
+device pixel. Larger widths round down to whole device pixels.
 
 Linux business logic can exercise the same renderer protocol without a window.
 A native Linux document window still needs a platform provider and real

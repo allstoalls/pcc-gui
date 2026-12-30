@@ -320,6 +320,7 @@ int main(int argc, const char **argv) {
         return 2;
       }
     }
+    const NSSize exerciseSize = window.contentView.bounds.size;
     window.styleMask |= NSWindowStyleMaskResizable;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
@@ -362,6 +363,10 @@ int main(int argc, const char **argv) {
     // An automated exercise can draw an ordinary NSWindow behind the
     // user's work. Never manufacture a key-window or focus notification.
     if (backgroundExercise) {
+      // Do not mix external clicks and window drags with the exercise's
+      // own AppKit events. Keep the ordinary foreground window interactive.
+      [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
+      window.ignoresMouseEvents = YES;
       [window orderBack:nil];
     } else {
       pcc_gui_metal_window_show(handle);
@@ -622,6 +627,12 @@ int main(int argc, const char **argv) {
           }
           if (!sent) { presented = NO; break; }
         }
+      }
+      if (exerciseScale && (window.backingScaleFactor != exerciseScale ||
+                            !NSEqualSizes(window.contentView.bounds.size, exerciseSize))) {
+        fprintf(stderr, "The document exercise viewport or display scale changed.\n");
+        rendererFailed = YES;
+        break;
       }
       if (pump.ready && ![pump advance:window document:currentDocument channel:commands.fileHandleForWriting]) {
         fprintf(stderr, "Document event was not accepted at step %lu.\n", (unsigned long)pump.step);

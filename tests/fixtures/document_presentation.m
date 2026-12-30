@@ -2,6 +2,7 @@
 #import <AppKit/AppKit.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "pcc_gui_document_events.inc"
 
 // A regression is a failed test. Leave macOS crash reporting to actual
 // faults in the native bridge, even in builds compiled with NDEBUG.
@@ -40,6 +41,16 @@ static NSDictionary *node(int index, int parent, NSString *tag,
 int main(void) {
   @autoreleasepool {
     [NSApplication sharedApplication];
+    // The target node alone cannot identify the event under test.
+    NSDictionary *insert = @{@"action":@"insert", @"text":@"A🍜"};
+    uint8_t packet[] = {65, 0, 0x3c, 0xd8, 0x5c, 0xdf};
+    CHECK(pcc_doc_exercise_packet(insert, PCCDocumentInsert, packet, sizeof(packet)));
+    CHECK(!pcc_doc_exercise_packet(insert, PCCDocumentActivate, packet, sizeof(packet)));
+    CHECK(!pcc_doc_exercise_packet(insert, PCCDocumentInsert, packet, sizeof(packet) - 2));
+    packet[4]++;
+    CHECK(!pcc_doc_exercise_packet(insert, PCCDocumentInsert, packet, sizeof(packet)));
+    CHECK(!pcc_doc_exercise_packet(@{@"action":@"enter"}, PCCDocumentBackspace, NULL, 0));
+
     void *window = pcc_gui_metal_window_create("Document fixture", 300, 200);
     CHECK(window);
     CHECK(pcc_gui_metal_window_is_closed(window) == 0);
@@ -326,22 +337,55 @@ int main(void) {
       data = encode();
       CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
       CHECK(pcc_gui_document_rect(window, 2, box) == 0);
-      CGFloat height = [alignment isEqual:@"stretch"] ? 60 : 29;
-      CGFloat top = [alignment isEqual:@"flex-end"] ? 35 : [alignment isEqual:@"center"] ? 19.5 : 4;
+      CGFloat scale = native.backingScaleFactor;
+      CGFloat border = 1 / scale;
+      CGFloat height = [alignment isEqual:@"stretch"] ? 60 : 28 + 2 * border;
+      CGFloat top = [alignment isEqual:@"flex-end"] ? 64 - height :
+                    [alignment isEqual:@"center"] ? 4 + (60 - height) / 2 : 4;
       CHECK(box[3] == height && box[1] == top);
       NSFont *regular = [NSFont fontWithName:@"Menlo-Regular" size:14];
-      CHECK(regular && fabs(box[2] - (13 + [@"Reference" sizeWithAttributes:@{NSFontAttributeName:regular}].width)) < .01);
+      CHECK(regular && fabs(box[2] - (12 + 2 * border + [@"Reference" sizeWithAttributes:@{NSFontAttributeName:regular}].width)) < .01);
       NSDictionary *result = pcc_gui_document_layout_observation(window);
       NSDictionary *details = [result[@"nodes"] lastObject];
       CHECK([details[@"index"] integerValue] == 2);
       CHECK([details[@"fonts"] isEqual:@[@"Menlo-Regular"]]);
       CHECK([details[@"radius"] doubleValue] == height / 2);
-      CHECK([details[@"borderWidth"] doubleValue] == .5);
+      CHECK([details[@"borderWidth"] doubleValue] == border);
       CHECK(pcc_gui_document_text_rect(window, 3, 0, 1, range) == 0);
-      CGFloat scale = native.backingScaleFactor;
       CHECK(range[3] > 0 && fmod(range[3] * scale, 1) == 0);
       CHECK([details[@"borderColor"] isEqual:(@[@51,@68,@85,@128])]);
     }
+    // Crossing screens changes the used CSS border and the intrinsic size
+    // of an otherwise unchanged tree. No producer update is required.
+    NSPoint savedOrigin = native.frame.origin;
+    for (NSString *value in @[@"0", @"0.25", @"0.5", @"0.75", @"1", @"1.25", @"1.5", @"1.75", @"2.5"]) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"display", @"flex"), rule(@"height", @"64px")]),
+        node(2, 1, @"span", @[@3], @[rule(@"align-self", @"flex-start"), rule(@"line-height", @"20px"),
+              rule(@"border", [value stringByAppendingString:@"px solid #123456"])]),
+        label
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      for (NSScreen *screen in NSScreen.screens) {
+        NSRect area = screen.visibleFrame;
+        if (NSWidth(area) < NSWidth(native.frame) || NSHeight(area) < NSHeight(native.frame)) continue;
+        [native setFrameOrigin:NSMakePoint(floor(NSMidX(area) - NSWidth(native.frame) / 2),
+                                           floor(NSMidY(area) - NSHeight(native.frame) / 2))];
+        [native.contentView layoutSubtreeIfNeeded];
+        CGFloat scale = native.backingScaleFactor;
+        CHECK(scale == screen.backingScaleFactor);
+        CGFloat expected = !value.doubleValue ? 0 : MAX(1, floor(value.doubleValue * scale)) / scale;
+        PCCDocumentBox measured;
+        CHECK(pcc_gui_document_measure(window, 2, &measured) == 0);
+        CHECK(measured.height == 20 + 2 * expected);
+        CHECK(fabs(measured.width - measured.client_width - 2 * expected) < .001);
+        NSDictionary *details = [pcc_gui_document_layout_observation(window)[@"nodes"] lastObject];
+        CHECK([details[@"borderWidth"] doubleValue] == expected);
+      }
+    }
+    [native setFrameOrigin:savedOrigin];
     // Omitting an alpha-zero source-over paint must not remove the box,
     // its clipping path, its four-pixel border inset or its visible child.
     for (NSString *fill in @[@"transparent", @"rgba(255, 0, 0, 0)", @"rgba(255, 0, 0, 0.5)"]) {
@@ -420,6 +464,29 @@ int main(void) {
       CHECK(pcc_gui_document_rect(window, 2, box) == 0);
       CHECK(box[0] == (pass == 1 ? 7 : 0) && box[2] == measured.client_width);
     }
+    // Glyph placement must not restart at the batch boundary. The last
+    // glyphs still occupy their own measured interval after 128 advances.
+    textNode[@"text"] = [@"" stringByPaddingToLength:144 withString:@"i" startingAtIndex:0];
+    form[@"nodes"] = @[
+      node(0, -1, @"", @[@1], @[]),
+      node(1, 0, @"div", @[@2], @[rule(@"font-size", @"7px"), rule(@"line-height", @"18px"),
+                                  rule(@"background", @"white"), rule(@"color", @"#0000ff")]),
+      textNode
+    ];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    CHECK(pcc_gui_document_text_rect(window, 2, 132, 143, range) == 0);
+    CHECK(range[0] > 100 && range[2] > 0 && range[0] + range[2] <= view.bounds.size.width);
+    [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+    CGFloat rasterScale = bitmap.pixelsWide / NSWidth(view.bounds);
+    BOOL foundInk = NO;
+    for (NSInteger x = ceil(range[0] * rasterScale); x < floor((range[0] + range[2]) * rasterScale); ++x) {
+      for (NSInteger y = 0; y < bitmap.pixelsHigh; ++y) {
+        NSColor *ink = [[bitmap colorAtX:x y:y] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+        if (ink.blueComponent > ink.redComponent + .1) foundInk = YES;
+      }
+    }
+    CHECK(foundInk);
     // A collapsed selection belongs to one connected editing host. UTF-16
     // offsets and the input method both use the painted line, including the
     // advance of the surrogate pair. An inactive document retains position.

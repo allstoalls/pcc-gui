@@ -1,5 +1,23 @@
 // Input and geometry share one pipe. The renderer explicitly yields the pipe
 // for a single input packet after completing all synchronous layout requests.
+// Check the event returned by the live view before forwarding a scripted
+// input. A pending pointer action can name the same node as an insertion.
+// Compare code units in place. Do not write user text into diagnostics.
+static BOOL pcc_doc_exercise_packet(NSDictionary *step, uint32_t kind,
+                                    const uint8_t *payload, uint32_t bytes) {
+  NSString *action = step[@"action"];
+  if ([action isEqual:@"click"]) return kind == PCCDocumentActivate && bytes == 7 * sizeof(uint32_t);
+  if ([action isEqual:@"enter"]) return kind == PCCDocumentEnter && !bytes;
+  if ([action isEqual:@"backspace"]) return kind == PCCDocumentBackspace && !bytes;
+  if (![action isEqual:@"insert"] || kind != PCCDocumentInsert) return NO;
+  NSString *expected = step[@"text"];
+  if (!expected.length || bytes != expected.length * 2) return NO;
+  for (NSUInteger i = 0; i < expected.length; ++i) {
+    unichar value = payload[2*i] | (payload[2*i+1] << 8);
+    if (value != [expected characterAtIndex:i]) return NO;
+  }
+  return YES;
+}
 @interface PCCDocumentEventPump : NSObject
 @property BOOL ready, acknowledged, closed, focused, once;
 @property uint32_t generation;
@@ -159,7 +177,11 @@
     } else {
       if (!self.once || expect)
         index = pcc_gui_document_take_event((__bridge void *)window, &kind, text, sizeof(text), &bytes);
-      if (expect && (index < 0 || index != self.expectedTarget)) return NO;
+      if (expect && (index < 0 || index != self.expectedTarget ||
+          !pcc_doc_exercise_packet(self.exercise[self.step - 1], kind, text, bytes))) {
+        for (uint32_t i = 0; i < bytes; ++i) ((volatile uint8_t *)text)[i] = 0;
+        return NO;
+      }
       if (index < 0) index = 0;
       if (kind == PCCDocumentTick && now < self.deadline) return YES;
       if (kind != PCCDocumentTick) self.delivered++;

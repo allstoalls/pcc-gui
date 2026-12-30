@@ -213,7 +213,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSRect frame;
 @property NSPoint scroll;
 @property BOOL hasLayout, measured;
-@property CGFloat measuredWidth;
+@property CGFloat measuredWidth, backingScale;
 @property NSSize measuredSize;
 @property BOOL hidden, invisible, hasEditor;
 @property NSImage *vector;
@@ -469,10 +469,24 @@ static BOOL pcc_doc_out_of_flow(PCCDocumentNode *node) {
   NSString *position = node.style[@"position"];
   return [position isEqual:@"absolute"] || [position isEqual:@"fixed"];
 }
+// Resolve CSS border widths to the window's device pixels, including the
+// minimum one-device-pixel stroke for a strictly positive declaration.
+static void pcc_doc_backing(NSArray<PCCDocumentNode *> *nodes, CGFloat scale) {
+  if (!nodes.count) return;
+  scale = MAX(1, scale);
+  if (nodes.firstObject.backingScale == scale) return;
+  for (PCCDocumentNode *node in nodes) {
+    node.backingScale = scale;
+    node.measured = NO;
+    node.hasLayout = NO;
+  }
+}
 static CGFloat pcc_doc_border(PCCDocumentNode *n, CGFloat width) {
   NSString *style = n.style[@"border-style"];
   if ([style isEqual:@"none"] || [style isEqual:@"hidden"]) return 0;
-  return MAX(0, pcc_doc_length(n.style[@"border-width"], width, n.fontSize, 0));
+  CGFloat border = pcc_doc_length(n.style[@"border-width"], width, n.fontSize, 0);
+  CGFloat scale = MAX(1, n.backingScale);
+  return border > 0 ? MAX(1, floor(border * scale)) / scale : 0;
 }
 // A reserved vertical scrollbar reduces client width even when the
 // scrollport is empty. An author can hide it or size its pseudo-element.
@@ -1206,6 +1220,44 @@ static PCCDocumentLine pcc_doc_line_metrics(CGFloat y, CGFloat lineHeight, CGFlo
   CGFloat top = y + floor((lineHeight * scale - up - down) / 2) / scale;
   return (PCCDocumentLine){top, top + up / scale, (up + down) / scale};
 }
+// Core Text shapes the complete line and supplies the selected fonts and
+// glyph advances. Snap the line origin to the layout grid (1/64 of a device
+// pixel), then rasterize each absolute horizontal position on the quarter
+// pixel grid. Rounding advances would accumulate drift across a long line.
+// Preserve native shaping, fallback and line breaks across fixed-size batches.
+static void pcc_doc_draw_line(CTLineRef line, CGContextRef context, CGFloat origin,
+                              CGFloat baseline, CGFloat scale) {
+  const CGFloat units = 64 * MAX(1, scale);
+  const CGFloat x = round(origin * units) / units;
+  const CGFloat grid = 4 * MAX(1, scale);
+  CGContextTranslateCTM(context, 0, baseline);
+  CGContextScaleCTM(context, 1, -1);
+  CGContextSetTextMatrix(context, CGAffineTransformIdentity);
+  CGGlyph glyphs[128];
+  CGPoint positions[128];
+  for (id item in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
+    CTRunRef run = (__bridge CTRunRef)item;
+    NSDictionary *attrs = (__bridge NSDictionary *)CTRunGetAttributes(run);
+    CTFontRef font = (__bridge CTFontRef)attrs[NSFontAttributeName];
+    NSColor *ink = attrs[NSForegroundColorAttributeName];
+    if (!font || ![ink isKindOfClass:NSColor.class] || (CTRunGetStatus(run) & kCTRunStatusHasNonIdentityMatrix)) {
+      CGContextSetTextPosition(context, x, 0);
+      CTRunDraw(run, context, CFRangeMake(0, 0));
+      continue;
+    }
+    CGContextSetFillColorWithColor(context, ink.CGColor);
+    const CFIndex length = CTRunGetGlyphCount(run);
+    for (CFIndex first = 0; first < length; first += 128) {
+      CFIndex count = MIN(128, length - first);
+      CFRange range = CFRangeMake(first, count);
+      CTRunGetPositions(run, range, positions);
+      CTRunGetGlyphs(run, range, glyphs);
+      for (CFIndex k = 0; k < count; ++k)
+        positions[k].x = round((x + positions[k].x) * grid) / grid;
+      CTFontDrawGlyphs(font, glyphs, positions, count, context);
+    }
+  }
+}
 static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale) {
   if (n.hidden || n.opacity <= 0 || pcc_doc_fully_clipped(n) || NSIsEmptyRect(n.frame))
     return;
@@ -1314,12 +1366,13 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
         // Preserve fractional advance positions at the window's scale.
         CGContextSetAllowsFontSmoothing(context, false);
         CGContextSetShouldSmoothFonts(context, false);
+        CGContextSetAllowsFontSubpixelPositioning(context, true);
         CGContextSetShouldSubpixelPositionFonts(context, true);
-        CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
-        CGContextSetTextPosition(
-            context, box.origin.x + (centered ? (box.size.width - width) / 2 : 0),
-            baseline);
-        CTLineDraw(line, context);
+        CGContextSetAllowsFontSubpixelQuantization(context, false);
+        CGContextSetShouldSubpixelQuantizeFonts(context, false);
+        pcc_doc_draw_line(line, context,
+                          box.origin.x + (centered ? (box.size.width - width) / 2 : 0),
+                          baseline, scale);
         CGContextRestoreGState(context);
         CFRelease(line);
         lineY += n.lineHeight;
@@ -1374,6 +1427,15 @@ static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> 
   CGFloat height = MIN(node.frame.size.height, self.password.intrinsicContentSize.height);
   self.password.frame = NSMakeRect(inner.origin.x, NSMidY(node.frame) - height / 2,
                                    inner.size.width, height);
+}
+- (void)viewDidChangeBackingProperties {
+  [super viewDidChangeBackingProperties];
+  if (!self.window || !self.nodes.count) return;
+  pcc_doc_backing(self.nodes, self.window.backingScaleFactor);
+  pcc_doc_layout(self.nodes[0], self.bounds);
+  [self positionPassword];
+  [self positionInsertion];
+  [self setNeedsDisplay:YES];
 }
 - (void)layout {
   [super layout];
@@ -1578,6 +1640,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     if (!pcc_doc_check_caret(raw[@"caret"], nodes, seen) || (index >= 0 && raw[@"caret"])) return 3;
     NSWindow *window = (__bridge NSWindow *)handle;
     PCCDocumentView *previous = objc_getAssociatedObject(window, &pcc_doc_key);
+    pcc_doc_backing(nodes, window.backingScaleFactor);
     pcc_doc_styles(nodes[0], nil, 0, previous.nodes);
     NSMutableDictionary *images = [NSMutableDictionary dictionary];
     id assets = raw[@"images"];
