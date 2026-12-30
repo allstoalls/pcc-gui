@@ -1,5 +1,6 @@
 """Exercise the final frame when a document producer exits after a burst."""
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -116,6 +117,8 @@ def test_live_layout_round_trip_and_stale_generation(tmp_path):
     renderer.write_text(f"#!{sys.executable}\n" + r"""
 import json, os, struct, sys
 assert os.environ['PCC_DOCUMENT_LAYOUT'] == '1'
+assert os.environ['TZ']
+if 'EXPECT_ZONE' in os.environ: assert os.environ['TZ'] == os.environ['EXPECT_ZONE']
 def render(gen, width):
     rules = {'display':'flex', 'width':width, 'height':'48px', 'padding':'4px 8px 8px',
              'gap':'6px 12px', 'border':'1px solid black'}
@@ -140,15 +143,17 @@ if os.environ.get('BAD_FRAME'):print('T2_BROWSER_BOX 1 1',flush=True)
     receipt = tmp_path / "receipt.json"
     command = [app / "Contents/MacOS/Document", "--once", "--width", "600",
                "--height", "400", "--receipt", receipt]
-    subprocess.run(command, check=True, timeout=20)
+    environment = dict(os.environ)
+    environment.pop('TZ', None)
+    subprocess.run(command, env=environment, check=True, timeout=20)
     first, second = [json.loads(line) for line in (tmp_path / "receipt.json.stderr").read_text().splitlines()]
     assert first[:-1] == [0, 0, 450, 48, 8, 4, 8, 8, 432, 34, 448, 46, 12]
     assert second[:-1] == [0, 0, 211.125, 48, 8, 4, 8, 8, 193.125, 34, 209.125, 46, 12]
     assert first[-1] == second[-1] > 0
     for item in (receipt, tmp_path / 'receipt.json.2'):
         assert json.loads(item.read_bytes())['document_status'] == 'Layout inspection'
-    import os
-    late = subprocess.run(command, env=dict(os.environ, LATE_FAILURE='1'), timeout=20, capture_output=True)
+    late = subprocess.run(command, env=dict(os.environ, LATE_FAILURE='1', TZ='Etc/UTC', EXPECT_ZONE='Etc/UTC'),
+                          timeout=20, capture_output=True)
     assert late.returncode == 1
     assert b'renderer exited with status 7' in late.stderr
     failed = subprocess.run(command, env=dict(os.environ, BAD_FRAME='1'), timeout=20, capture_output=True)

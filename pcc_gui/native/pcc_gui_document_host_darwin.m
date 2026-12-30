@@ -192,6 +192,10 @@ int main(int argc, const char **argv) {
     task.executableURL = [NSURL fileURLWithPath:renderer];
     NSMutableDictionary *environment =
         [NSProcessInfo.processInfo.environment mutableCopy];
+    // An offset cannot identify a zone or its daylight-saving rules.
+    // Preserve an explicit process zone in tests and user launches.
+    if (layout && !environment[@"TZ"])
+      environment[@"TZ"] = NSTimeZone.systemTimeZone.name;
     environment[@"TAGC_PRESENTATION"] = @"1";
     if (clicks) {
       environment[@"TAGC_DOCUMENT_CLICKS"] = @"1";
