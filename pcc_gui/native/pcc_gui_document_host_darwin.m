@@ -138,7 +138,7 @@ int main(int argc, const char **argv) {
     BOOL layout = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentLayout"] boolValue];
     BOOL events = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentEvents"] boolValue];
     NSString *actions = nil;
-    BOOL once = NO;
+    BOOL once = NO, backgroundExercise = NO;
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     int64_t requestedWidth = [info[@"PCCDocumentWidth"] longLongValue] ?: 600;
     int64_t requestedHeight = [info[@"PCCDocumentHeight"] longLongValue] ?: 700;
@@ -165,6 +165,8 @@ int main(int argc, const char **argv) {
         events = YES;
       else if (strcmp(argv[i], "--exercise-events") == 0 && i + 1 < argc)
         actions = [NSString stringWithUTF8String:argv[++i]];
+      else if (strcmp(argv[i], "--background-exercise") == 0)
+        backgroundExercise = YES;
       else if (strcmp(argv[i], "--once") == 0)
         once = YES;
     }
@@ -172,6 +174,7 @@ int main(int argc, const char **argv) {
         requestedWidth > 8192 || requestedHeight > 8192) return 2;
     if (layout && (clicks || snapshot)) return 2;
     if ((events && !layout) || (actions && (!events || !once))) return 2;
+    if (backgroundExercise && (!once || !actions)) return 2;
     PCCDocumentEventPump *pump = events ? [PCCDocumentEventPump new] : nil;
     pump.once = once;
     pump.receipt = receipt;
@@ -328,7 +331,13 @@ int main(int argc, const char **argv) {
     spinner.autoresizingMask = NSViewMinXMargin | NSViewMaxXMargin | NSViewMinYMargin | NSViewMaxYMargin;
     [placeholder addSubview:spinner];
     [spinner startAnimation:nil];
-    pcc_gui_metal_window_show(handle);
+    // An automated exercise can draw an ordinary NSWindow behind the
+    // user's work. Never manufacture a key-window or focus notification.
+    if (backgroundExercise) {
+      [window orderBack:nil];
+    } else {
+      pcc_gui_metal_window_show(handle);
+    }
     NSTimeInterval windowShownAt = receipt ? NSProcessInfo.processInfo.systemUptime : 0;
     if (!launched) {
       [spinner stopAnimation:nil];

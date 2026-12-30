@@ -99,7 +99,9 @@ assert event(4,-1)==(6,0,'')
     receipt = tmp_path / 'receipt'
     command = [app / 'Contents/MacOS/Document', '--once',
                '--receipt', receipt, '--exercise-events', events, '--capture', tmp_path / 'display.png']
-    result = subprocess.run(command, timeout=25, capture_output=True)
+    invalid = subprocess.run([command[0], '--background-exercise'], timeout=10, capture_output=True)
+    assert invalid.returncode == 2
+    result = subprocess.run([*command, '--background-exercise'], timeout=25, capture_output=True)
     assert result.returncode == 0, (result.stderr, (tmp_path/'receipt.stderr').read_bytes())
     assert json.loads((tmp_path / 'receipt.events.json').read_bytes()) == dict(
         generation=4, focused_node=-1, events=5, steps=6, interactive=True, closed=True)
@@ -108,7 +110,7 @@ assert event(4,-1)==(6,0,'')
     assert (ready['width'], ready['height'], ready['document_status']) == (400, 300, '')
     assert (tmp_path / 'display.2.png').read_bytes() != (tmp_path / 'display.3.png').read_bytes()
     for flag in ['STALE', 'NO_REQUEST']:
-        failed = subprocess.run(command, env={**os.environ, flag:'1'}, timeout=20, capture_output=True)
+        failed = subprocess.run([*command, '--background-exercise'], env={**os.environ, flag:'1'}, timeout=20, capture_output=True)
         assert failed.returncode == 1
         if flag == 'STALE':
             assert b'stale document event' in failed.stderr
