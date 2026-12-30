@@ -130,6 +130,13 @@ int main(void) {
     NSSecureTextField *field = (NSSecureTextField *)view.subviews.lastObject;
     CHECK([field isKindOfClass:NSSecureTextField.class]);
     CHECK([native makeFirstResponder:field] && field.currentEditor);
+    // A borderless field still has native fragment insets. Its text origin
+    // must match the CSS content box while the real field editor owns input.
+    NSTextView *secureEditor = (NSTextView *)field.currentEditor;
+    CGFloat inset = secureEditor.textContainer.lineFragmentPadding;
+    CHECK(pcc_gui_document_rect(window, 3, box) == 0);
+    CHECK(fabs(NSMinX(field.frame) + inset - box[0]) < .01);
+    CHECK(fabs(NSWidth(field.frame) - 2 * inset - box[2]) < .01);
     [(NSTextView *)field.currentEditor insertText:@"test" replacementRange:NSMakeRange(0, 0)];
     uint8_t edit[8];
     uint32_t count = 0;
@@ -148,6 +155,12 @@ int main(void) {
     CHECK(pcc_gui_document_take_password_edit(window, edit, 8, &count) == 3);
     CHECK(pcc_gui_document_present_with_password(window, data.bytes, data.length, 3) == 0);
     CHECK(field.currentEditor && [field.currentEditor.string isEqual:@"test"]);
+    form[@"focus"] = @{@"node":@(-1), @"active":@NO};
+    data = encode();
+    CHECK(pcc_gui_document_present_with_password(window, data.bytes, data.length, 3) == 0);
+    CHECK(!field.currentEditor && [field.stringValue isEqual:@"test"]);
+    CHECK(pcc_gui_document_take_password_edit(window, edit, 8, &count) == -1);
+    [form removeObjectForKey:@"focus"];
     fieldNode[@"attributes"] = @{@"type":@"password", @"id":@"pw", @"disabled":@""};
     data = encode();
     CHECK(pcc_gui_document_present_with_password(window, data.bytes, data.length, 3) == 0);
@@ -206,6 +219,18 @@ int main(void) {
     CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[1] == 63 && box[2] == 298);
     CHECK(pcc_gui_document_rect(window, 3, box) == 0 && box[0] == 10 && box[1] == 8 && box[2] == 280);
     CHECK(pcc_gui_document_rect(window, 4, box) == 0 && box[1] == 117);
+    form[@"nodes"] = @[
+      node(0, -1, @"", @[@1], @[]),
+      node(1, 0, @"section", @[@2, @3], @[rule(@"height", @"42px"), rule(@"position", @"relative")]),
+      node(2, 1, @"p", @[], @[rule(@"position",@"absolute"),rule(@"top",@"100%"),
+           rule(@"height",@"12px"),rule(@"margin",@"6px 3px 0 2%"),rule(@"left",@"10px"),rule(@"right",@"20px")]),
+      node(3, 1, @"p", @[], @[rule(@"position",@"absolute"),rule(@"right",@"0"),rule(@"bottom",@"0"),
+           rule(@"width",@"30px"),rule(@"height",@"12px"),rule(@"margin",@"1px 3px 4px 0")])
+    ];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[0] == 16 && box[1] == 48 && box[2] == 261);
+    CHECK(pcc_gui_document_rect(window, 3, box) == 0 && box[0] == 267 && box[1] == 26);
     form[@"nodes"] = @[
       node(0, -1, @"", @[@1], @[]),
       node(1, 0, @"div", @[@2, @3],
@@ -497,6 +522,26 @@ int main(void) {
       }
     }
     [native setFrameOrigin:savedOrigin];
+    // A centered grid item rounds its intrinsic width up before placing
+    // its leading edge. A fractional width must not be rounded twice.
+    NSMutableDictionary *gridText = [node(3, 2, @"", @[], @[]) mutableCopy];
+    gridText[@"name"] = @"#text";
+    gridText[@"text"] = @"Advance";
+    form[@"nodes"] = @[
+      node(0, -1, @"", @[@1], @[]),
+      node(1, 0, @"div", @[@2], @[rule(@"display",@"grid"),rule(@"place-items",@"center"),
+                                   rule(@"height",@"100%")]),
+      node(2, 1, @"p", @[@3], @[rule(@"font-family",@"Menlo"),rule(@"font-size",@"13px"),
+                                 rule(@"letter-spacing",@"0.07px")]),
+      gridText
+    ];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    CHECK(pcc_gui_document_rect(window, 2, box) == 0);
+    CHECK(pcc_gui_document_text_rect(window, 3, 0, 7, range) == 0);
+    CGFloat gridUnits = native.backingScaleFactor * 64;
+    CHECK(box[2] * gridUnits == ceil(range[2] * gridUnits));
+    CHECK(box[0] * gridUnits == floor((NSWidth(view.bounds) - box[2]) * gridUnits / 2));
     // Inline fragments share the parent's shaping and line origin. Their
     // client sizes are zero, unlike a block that contains the same text.
     NSMutableDictionary *sampleText = [node(3, 2, @"", @[], @[]) mutableCopy];

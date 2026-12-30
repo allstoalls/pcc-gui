@@ -274,8 +274,12 @@ static NSString *pcc_doc_svg_aspect(NSData *encoded) {
   return text.length <= 4096;
 }
 @end
+@interface PCCDocumentSecureField : NSSecureTextField
+@property CGFloat fragmentPadding;
+@end
 @interface PCCDocumentView : NSView <NSTextFieldDelegate, NSTextInputClient>
-@property NSSecureTextField *password;
+@property PCCDocumentSecureField *password;
+@property BOOL alphaCanvas;
 @property NSInteger passwordNode;
 @property BOOL edited;
 @property NSArray<PCCDocumentNode *> *nodes;
@@ -687,15 +691,21 @@ static NSRect pcc_doc_positioned_frame(PCCDocumentNode *node, NSRect fallback) {
   CGFloat right = pcc_doc_length(node.style[@"right"], block.size.width, node.fontSize, NAN);
   CGFloat top = pcc_doc_length(node.style[@"top"], block.size.height, node.fontSize, NAN);
   CGFloat bottom = pcc_doc_length(node.style[@"bottom"], block.size.height, node.fontSize, NAN);
+  // Insets position the margin box. Percentage margins on both axes use
+  // the containing block's inline size.
+  CGFloat ml = pcc_doc_edge(node, @"margin", @"left", block.size.width);
+  CGFloat mr = pcc_doc_edge(node, @"margin", @"right", block.size.width);
+  CGFloat mt = pcc_doc_edge(node, @"margin", @"top", block.size.width);
+  CGFloat mb = pcc_doc_edge(node, @"margin", @"bottom", block.size.width);
   NSSize natural = pcc_doc_measure(node, block.size.width);
   CGFloat w = pcc_doc_length(node.style[@"width"], block.size.width, node.fontSize,
-                            isfinite(left + right) ? MAX(0, block.size.width - left - right) : natural.width);
+                            isfinite(left + right) ? MAX(0, block.size.width - left - right - ml - mr) : natural.width);
   CGFloat h = pcc_doc_length(node.style[@"height"], block.size.height, node.fontSize,
-                            isfinite(top + bottom) ? MAX(0, block.size.height - top - bottom) : natural.height);
-  CGFloat x = isfinite(left) ? NSMinX(block) + left :
-              isfinite(right) ? NSMaxX(block) - right - w : NSMinX(fallback);
-  CGFloat y = isfinite(top) ? NSMinY(block) + top :
-              isfinite(bottom) ? NSMaxY(block) - bottom - h : NSMinY(fallback);
+                            isfinite(top + bottom) ? MAX(0, block.size.height - top - bottom - mt - mb) : natural.height);
+  CGFloat x = isfinite(left) ? NSMinX(block) + left + ml :
+              isfinite(right) ? NSMaxX(block) - right - w - mr : NSMinX(fallback) + ml;
+  CGFloat y = isfinite(top) ? NSMinY(block) + top + mt :
+              isfinite(bottom) ? NSMaxY(block) - bottom - h - mb : NSMinY(fallback) + mt;
   return NSMakeRect(x, y, w, h);
 }
 // Resolve percentage translations against the element's own border box.
@@ -774,11 +784,16 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
       BOOL center = [n.style[@"justify-items"] isEqual:@"center"];
       NSString *align = c.style[@"align-self"] ?: n.style[@"align-items"];
       BOOL stretch = !align || [align isEqual:@"stretch"] || [align isEqual:@"normal"];
+      // Intrinsic contributions must contain the complete shaped advance.
+      // Resolve that width before dividing the free space in layout units,
+      // with an odd unit left on the trailing side of a centered grid item.
+      CGFloat units = 64 * MAX(1, n.backingScale);
+      CGFloat intrinsic = ceil(natural.width * units) / units;
       CGFloat w = pcc_doc_length(c.style[@"width"], cw, c.fontSize,
-                                 center ? MIN(natural.width, cw) : cw);
+                                 center ? MIN(intrinsic, cw) : cw);
       CGFloat h = pcc_doc_length(c.style[@"height"], rh, c.fontSize,
                                  stretch ? rh : natural.height);
-      if (center) x += (cw - w) / 2;
+      if (center) x += floor((cw - w) * units / 2) / units;
       if ([align isEqual:@"center"]) y += (rh - h) / 2;
       pcc_doc_layout(c, NSMakeRect(x, y, w, h));
     }
@@ -1431,6 +1446,32 @@ static PCCDocumentLine pcc_doc_line_metrics(CGFloat y, CGFloat lineHeight, CGFlo
   CGFloat top = y + floor((lineHeight * scale - up - down) / 2) / scale;
   return (PCCDocumentLine){top, top + up / scale, (up + down) / scale};
 }
+static void pcc_doc_text_sampling(CGContextRef context) {
+  // Use grayscale antialiasing without AppKit's stem darkening.
+  CGContextSetAllowsFontSmoothing(context, false);
+  CGContextSetShouldSmoothFonts(context, false);
+  CGContextSetAllowsFontSubpixelPositioning(context, true);
+  CGContextSetShouldSubpixelPositionFonts(context, true);
+  CGContextSetAllowsFontSubpixelQuantization(context, false);
+  CGContextSetShouldSubpixelQuantizeFonts(context, false);
+}
+// HTML propagates the root background, or the body background when the
+// root is transparent, to the canvas. Opaque documents can paint directly
+// into the display profile. Preserve uncomposited alpha in sRGB for surfaces
+// which must be blended with a separate native backdrop.
+static BOOL pcc_doc_alpha_canvas(PCCDocumentNode *document) {
+  for (PCCDocumentNode *html in document.children) {
+    if (html.hidden || ![html.source[@"tag"] isEqual:@"html"]) continue;
+    NSColor *root = pcc_doc_color(html.style[@"background-color"] ?: html.style[@"background"]);
+    if (root.alphaComponent > 0) return root.alphaComponent * html.opacity < 1;
+    for (PCCDocumentNode *body in html.children) {
+      if (body.hidden || ![body.source[@"tag"] isEqual:@"body"]) continue;
+      NSColor *color = pcc_doc_color(body.style[@"background-color"] ?: body.style[@"background"]);
+      return color.alphaComponent * body.opacity < 1;
+    }
+  }
+  return YES;
+}
 // Core Text shapes the complete line and supplies the selected fonts and
 // glyph advances. Snap the line origin to the layout grid (1/64 of a device
 // pixel), then rasterize each absolute horizontal position on the quarter
@@ -1587,14 +1628,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
         CGFloat baseline = pcc_doc_line_metrics(lineY, n.lineHeight, scale, ascent, descent).baseline;
         CGContextRef context = NSGraphicsContext.currentContext.CGContext;
         CGContextSaveGState(context);
-        // Use grayscale antialiasing without AppKit's stem darkening.
-        // Preserve fractional advance positions at the window's scale.
-        CGContextSetAllowsFontSmoothing(context, false);
-        CGContextSetShouldSmoothFonts(context, false);
-        CGContextSetAllowsFontSubpixelPositioning(context, true);
-        CGContextSetShouldSubpixelPositionFonts(context, true);
-        CGContextSetAllowsFontSubpixelQuantization(context, false);
-        CGContextSetShouldSubpixelQuantizeFonts(context, false);
+        pcc_doc_text_sampling(context);
         pcc_doc_draw_line(line, context,
                           box.origin.x + (centered ? (box.size.width - width) / 2 : 0),
                           baseline, scale);
@@ -1655,6 +1689,15 @@ static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> 
   }
   return YES;
 }
+@implementation PCCDocumentSecureField
+- (void)drawRect:(NSRect)dirty {
+  CGContextRef context = NSGraphicsContext.currentContext.CGContext;
+  CGContextSaveGState(context);
+  pcc_doc_text_sampling(context);
+  [super drawRect:dirty];
+  CGContextRestoreGState(context);
+}
+@end
 @implementation PCCDocumentView
 #include "pcc_gui_document_input.inc"
 - (void)controlTextDidChange:(NSNotification *)notification {
@@ -1665,8 +1708,8 @@ static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> 
   PCCDocumentNode *node = self.nodes[self.passwordNode];
   NSRect inner = pcc_doc_inner(node);
   CGFloat height = MIN(node.frame.size.height, self.password.intrinsicContentSize.height);
-  self.password.frame = NSMakeRect(inner.origin.x, NSMidY(node.frame) - height / 2,
-                                   inner.size.width, height);
+  NSRect text = NSMakeRect(inner.origin.x, NSMidY(inner) - height / 2, inner.size.width, height);
+  self.password.frame = NSInsetRect(text, -self.password.fragmentPadding, 0);
 }
 - (void)viewDidChangeBackingProperties {
   [super viewDidChangeBackingProperties];
@@ -1698,10 +1741,13 @@ static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> 
   if (index < 0) return;
   PCCDocumentNode *node = self.nodes[index];
   if (!self.password) {
-    NSSecureTextField *field = [NSSecureTextField new];
+    PCCDocumentSecureField *field = [PCCDocumentSecureField new];
     field.bezeled = NO;
     field.bordered = NO;
     field.drawsBackground = NO;
+    // The empty, borderless cell's intrinsic width is the two line
+    // fragment insets. Measure it before installing a placeholder or value.
+    field.fragmentPadding = field.cell.cellSize.width / 2;
     field.formatter = [PCCPasswordFormatter new];
     field.delegate = self;
     self.password = field;
@@ -1966,6 +2012,11 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     BOOL keepEditor = index >= 0 && previous.password && previous.passwordNode == index &&
         [previous.nodes[index].source[@"attributes"][@"id"] isEqual:nodes[index].source[@"attributes"][@"id"]];
     PCCDocumentView *view = previous ?: [[PCCDocumentView alloc] initWithFrame:window.contentView.bounds];
+    BOOL alphaCanvas = pcc_doc_alpha_canvas(nodes[0]);
+    if (view.alphaCanvas != alphaCanvas) {
+      view.alphaCanvas = alphaCanvas;
+      window.colorSpace = alphaCanvas ? NSColorSpace.sRGBColorSpace : nil;
+    }
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     view.nodes = nodes;
     view.caret = raw[@"caret"];
@@ -1978,9 +2029,10 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     view.pendingButton = -1;
     if (!previous) [window.contentView addSubview:view];
     [view bindPassword:index keepEditor:keepEditor];
-    if (view.password && window.isKeyWindow && [raw[@"focus"][@"active"] boolValue]) {
+    if (view.password && raw[@"focus"]) {
       BOOL selected = [raw[@"focus"][@"node"] integerValue] == index;
-      if (selected && !view.password.currentEditor) [window makeFirstResponder:view.password];
+      if (selected && window.isKeyWindow && [raw[@"focus"][@"active"] boolValue] &&
+          !view.password.currentEditor) [window makeFirstResponder:view.password];
       if (!selected && view.password.currentEditor) [window makeFirstResponder:nil];
     }
     objc_setAssociatedObject(window, &pcc_doc_key, view,

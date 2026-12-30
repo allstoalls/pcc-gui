@@ -140,12 +140,15 @@ def test_secure_field_uses_cascaded_hint_without_changing_value_color(tmp_path):
                   entry=dict(buttons=['next'], password_input='secret', width=320, height=240))
     package['package_darwin'](resources, config, app, None)
     args = [app / 'Contents/MacOS/Field', '--once', '--background-exercise', '--observe-layout',
-            '--receipt', tmp_path / 'frame']
+            '--receipt', tmp_path / 'frame', '--capture', tmp_path / 'field.png']
     assert subprocess.run(args, timeout=15, env={'INVALID_FOCUS':'1','PATH':'/usr/bin:/bin'}).returncode == 1
     subprocess.run(args, timeout=15, check=True)
     report = (tmp_path / 'frame.entry.layout.json').read_bytes()
     assert b'Sample hint' not in report
     layout = json.loads(report)
+    profile = subprocess.check_output(['/usr/bin/sips', '-g', 'profile',
+                                       tmp_path / 'field.entry.png'], timeout=10)
+    assert b'sRGB' in profile
     field, = layout['nodes']
     assert field['fonts']
     assert field['color'] == [16, 32, 48, 255]

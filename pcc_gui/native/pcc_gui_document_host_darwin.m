@@ -248,6 +248,8 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
         [exercise addObject:[NSString stringWithUTF8String:argv[++i]]];
       else if (strcmp(argv[i], "--exercise-password") == 0)
         [exercise addObject:@"@test-password"];
+      else if (strcmp(argv[i], "--exercise-password-assignment") == 0)
+        [exercise addObject:@"@test-password-assignment"];
       else if (!entry && strcmp(argv[i], "--layout") == 0)
         layout = YES;
       else if (!entry && strcmp(argv[i], "--events") == 0)
@@ -711,25 +713,33 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
           NSString *identifier = exercise[exercised++];
           NSDictionary *data = [NSJSONSerialization JSONObjectWithData:frame options:0 error:nil];
           BOOL sent = NO;
-          if ([identifier isEqual:@"@test-password"] && passwordID) {
+          BOOL assignment = [identifier isEqual:@"@test-password-assignment"];
+          if (([identifier isEqual:@"@test-password"] || assignment) && passwordID) {
             NSView *document = window.contentView.subviews.lastObject;
             for (NSView *child in document.subviews) {
               if (![child isKindOfClass:NSSecureTextField.class]) continue;
               NSSecureTextField *field = (NSSecureTextField *)child;
               NSPoint center = NSMakePoint(NSMidX(field.bounds), NSMidY(field.bounds));
               NSPoint hitPoint = [field convertPoint:center toView:window.contentView];
-              if ([window.contentView hitTest:hitPoint] != field) continue;
-              NSPoint point = [field convertPoint:center toView:nil];
-              for (NSNumber *kind in @[@(NSEventTypeLeftMouseUp), @(NSEventTypeLeftMouseDown)]) {
-                NSEvent *event = [NSEvent mouseEventWithType:kind.unsignedIntegerValue location:point
-                    modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
-                    context:nil eventNumber:0 clickCount:1 pressure:1];
-                [NSApp postEvent:event atStart:YES];
+              NSView *hit = [window.contentView hitTest:hitPoint];
+              if (!hit || (hit != field && hit != field.currentEditor && ![hit isDescendantOf:field])) continue;
+              if (!field.currentEditor || field.currentEditor != window.firstResponder) {
+                NSPoint point = [field convertPoint:center toView:nil];
+                for (NSNumber *kind in @[@(NSEventTypeLeftMouseUp), @(NSEventTypeLeftMouseDown)]) {
+                  NSEvent *event = [NSEvent mouseEventWithType:kind.unsignedIntegerValue location:point
+                      modifierFlags:0 timestamp:NSProcessInfo.processInfo.systemUptime windowNumber:window.windowNumber
+                      context:nil eventNumber:0 clickCount:1 pressure:1];
+                  [NSApp postEvent:event atStart:YES];
+                }
+                pcc_gui_metal_run_loop_pump();
               }
-              pcc_gui_metal_run_loop_pump();
               NSTextView *editor = (NSTextView *)field.currentEditor;
               if (!editor || window.firstResponder != editor) continue;
-              [editor insertText:@"fixture-only" replacementRange:NSMakeRange(0, 0)];
+              // Only built-in non-secret values cross this diagnostic.
+              // Replacements must also exercise a nonempty field selection.
+              [editor selectAll:nil];
+              [editor insertText:(assignment ? @"SAMPLE=invalid" : @"fixture-only")
+                 replacementRange:editor.selectedRange];
               sent = YES;
               break;
             }
