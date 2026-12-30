@@ -17,7 +17,7 @@ def test_edit_activate_and_reject_stale_event_request(tmp_path):
     resources.mkdir()
     config = tmp_path / 'document.json'
     config.write_text(json.dumps(dict(name='Document', executable='Document', layout=True, events=True,
-                                      identifier='org.example.document.events')))
+                                      width=400, height=300, identifier='org.example.document.events')))
     app = tmp_path / 'Document.app'
     renderer = resources / 'translated-renderer'
     renderer.write_text(f'#!{sys.executable}\n' + r"""
@@ -97,13 +97,15 @@ assert event(4,-1)==(6,0,'')
         dict(action='wait', text='Applied', attribute='data-state', value='done'),
     ]))
     receipt = tmp_path / 'receipt'
-    command = [app / 'Contents/MacOS/Document', '--once', '--width', '400', '--height', '300',
+    command = [app / 'Contents/MacOS/Document', '--once',
                '--receipt', receipt, '--exercise-events', events, '--capture', tmp_path / 'display.png']
     result = subprocess.run(command, timeout=25, capture_output=True)
     assert result.returncode == 0, (result.stderr, (tmp_path/'receipt.stderr').read_bytes())
     assert json.loads((tmp_path / 'receipt.events.json').read_bytes()) == dict(
         generation=4, focused_node=-1, events=5, steps=6, interactive=True, closed=True)
-    assert json.loads((tmp_path / 'receipt.3').read_bytes())['interactive_application']
+    ready = json.loads((tmp_path / 'receipt.3').read_bytes())
+    assert ready['interactive_application']
+    assert (ready['width'], ready['height'], ready['document_status']) == (400, 300, '')
     assert (tmp_path / 'display.2.png').read_bytes() != (tmp_path / 'display.3.png').read_bytes()
     for flag in ['STALE', 'NO_REQUEST']:
         failed = subprocess.run(command, env={**os.environ, flag:'1'}, timeout=20, capture_output=True)

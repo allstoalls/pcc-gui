@@ -10,6 +10,14 @@ import tempfile
 
 
 def package_darwin(resources, config, output, reuse):
+    size = {}
+    for dimension in ('width', 'height'):
+        if dimension not in config:
+            continue
+        value = config[dimension]
+        if type(value) is not int or not 1 <= value <= 8192:
+            raise ValueError(f'Expected a document {dimension} from 1 to 8192')
+        size['PCCDocument' + dimension.title()] = value
     executable = config['executable']
     if not executable or Path(executable).name != executable or executable in ('.', '..'):
         raise ValueError('Expected one executable filename')
@@ -20,6 +28,8 @@ def package_darwin(resources, config, output, reuse):
         shutil.copytree(resources, bundle / 'Contents/Resources')
         if reuse:
             info = plistlib.loads((reuse / 'Contents/Info.plist').read_bytes())
+            if size and not info.get('PCCDocumentInitialSize'):
+                raise ValueError('Requested dimensions require a host with configurable initial size')
             if config.get('layout') and not info.get('PCCDocumentLayoutCapable'):
                 raise ValueError('A layout session needs a host with live box readback')
             if config.get('scroll') and not info.get('PCCDocumentScroll'):
@@ -53,6 +63,7 @@ def package_darwin(resources, config, output, reuse):
                     CFBundleIdentifier=config['identifier'], CFBundlePackageType='APPL',
                     CFBundleExecutable=executable, CFBundleVersion='1', CFBundleShortVersionString='0.1',
                     NSHighResolutionCapable=True, NSRequiresAquaSystemAppearance=True,
+                    PCCDocumentInitialSize=not reuse or info.get('PCCDocumentInitialSize', False),
                     PCCDocumentLayoutCapable=layout_capable,
                     PCCDocumentLayout=bool(config.get('layout')),
                     PCCDocumentScroll=not reuse or info.get('PCCDocumentScroll', False),
@@ -60,6 +71,7 @@ def package_darwin(resources, config, output, reuse):
                     PCCDocumentEventsCapable=events_capable,
                     PCCDocumentEvents=bool(config.get('events')),
                     PCCDocumentProtocol=2, TAGDocumentButtons=config.get('buttons',[]))
+        info.update(size)
         for key, setting in [('password_input','TAGDocumentPasswordInput'),('status','PCCDocumentStatus'),
                              ('opening_label','PCCDocumentOpeningLabel')]:
             if key in config:

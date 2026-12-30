@@ -139,7 +139,9 @@ int main(int argc, const char **argv) {
     BOOL events = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentEvents"] boolValue];
     NSString *actions = nil;
     BOOL once = NO;
-    int64_t requestedWidth = 600, requestedHeight = 700;
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    int64_t requestedWidth = [info[@"PCCDocumentWidth"] longLongValue] ?: 600;
+    int64_t requestedHeight = [info[@"PCCDocumentHeight"] longLongValue] ?: 700;
     for (int i = 1; i < argc; i++) {
       if (strcmp(argv[i], "--renderer") == 0 && i + 1 < argc)
         renderer = [NSString stringWithUTF8String:argv[++i]];
@@ -166,6 +168,8 @@ int main(int argc, const char **argv) {
       else if (strcmp(argv[i], "--once") == 0)
         once = YES;
     }
+    if (requestedWidth < 1 || requestedHeight < 1 ||
+        requestedWidth > 8192 || requestedHeight > 8192) return 2;
     if (layout && (clicks || snapshot)) return 2;
     if ((events && !layout) || (actions && (!events || !once))) return 2;
     PCCDocumentEventPump *pump = events ? [PCCDocumentEventPump new] : nil;
@@ -294,7 +298,7 @@ int main(int argc, const char **argv) {
     NSMenu *menu = [NSMenu new], *appMenu = [NSMenu new];
     NSMenuItem *app = [NSMenuItem new];
     app.submenu = appMenu;
-    [appMenu addItemWithTitle:@"Quit Preview"
+    [appMenu addItemWithTitle:[@"Quit " stringByAppendingString:loadingTitle]
                        action:@selector(terminate:)
                 keyEquivalent:@"q"];
     [menu addItem:app];
@@ -413,6 +417,8 @@ int main(int argc, const char **argv) {
               }
               if (documentStatus)
                 pcc_gui_document_status(handle, documentStatus.UTF8String);
+              else if (events && !pump.acknowledged)
+                pcc_gui_document_status(handle, "");
               NSString *title = data[@"title"];
               if (title.length)
                 window.title = events ? title : [title stringByAppendingString:@" — translated preview"];

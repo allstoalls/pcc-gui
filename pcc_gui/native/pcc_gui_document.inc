@@ -1178,7 +1178,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
                                     self.bounds.size.height));
     pcc_doc_draw(root, self.images);
   }
-  if (self.actions && !self.status.length) return;
+  if ((self.actions || self.status) && !self.status.length) return;
   NSRect footer = NSMakeRect(0, MAX(0, self.bounds.size.height - 30),
                              self.bounds.size.width, 30);
   [[NSColor colorWithSRGBRed:.12 green:.14 blue:.18 alpha:.94] setFill];
