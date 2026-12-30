@@ -44,6 +44,25 @@
   self.editable = index;
   [self.inputContext invalidateCharacterCoordinates];
 }
+- (void)queuePointer:(NSEvent *)event node:(NSInteger)index {
+  if (self.actions.count >= 256) { NSBeep(); return; }
+  PCCDocumentNode *node = self.nodes[index];
+  NSPoint client = [self convertPoint:event.locationInWindow fromView:nil];
+  NSPoint screen = [self.window convertPointToScreen:event.locationInWindow];
+  NSUInteger flags = event.modifierFlags;
+  int32_t mask = ((flags & NSEventModifierFlagShift) ? 1 : 0) |
+      ((flags & NSEventModifierFlagControl) ? 2 : 0) |
+      ((flags & NSEventModifierFlagOption) ? 4 : 0) |
+      ((flags & NSEventModifierFlagCommand) ? 8 : 0);
+  int32_t values[] = {(int32_t)floor(client.x), (int32_t)floor(client.y),
+      (int32_t)floor(screen.x), (int32_t)floor(NSMaxY(NSScreen.screens.firstObject.frame) - screen.y),
+      (int32_t)round(client.x - NSMinX(node.frame)), (int32_t)round(client.y - NSMinY(node.frame)), mask};
+  uint32_t words[7];
+  for (int i = 0; i < 7; ++i) words[i] = CFSwapInt32HostToLittle((uint32_t)values[i]);
+  [self.actions addObject:@{@"index":@(index), @"kind":@(PCCDocumentActivate),
+      @"pointer":[NSData dataWithBytes:words length:sizeof(words)], @"frame":[NSValue valueWithRect:node.frame],
+      @"tag":node.source[@"tag"], @"id":node.source[@"attributes"][@"id"] ?: @""}];
+}
 - (void)queueAction:(uint32_t)kind node:(NSInteger)index text:(NSString *)text {
   if (!self.actions || index < 0 || index >= (NSInteger)self.nodes.count ||
       (kind != PCCDocumentActivate && ![self canEdit:index])) return;
@@ -51,7 +70,8 @@
   if (text.length > 4096) { NSBeep(); return; }
   NSDictionary *last = self.actions.lastObject;
   if (kind == PCCDocumentInsert && [last[@"kind"] unsignedIntValue] == kind &&
-      [last[@"index"] integerValue] == index && [last[@"text"] length] + text.length <= 4096) {
+      [last[@"index"] integerValue] == index && [last[@"text"] length] + text.length <= 4096 &&
+      [last[@"tag"] isEqual:source[@"tag"]] && [last[@"id"] isEqual:source[@"attributes"][@"id"] ?: @""]) {
     text = [last[@"text"] stringByAppendingString:text];
     [self.actions removeLastObject];
   }

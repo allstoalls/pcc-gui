@@ -43,7 +43,12 @@ def event(generation, focus):
         if not raw: sys.exit(3)
         current,kind,index,size=struct.unpack('<4I',raw)
         assert current==generation and size<=8192
-        text=sys.stdin.buffer.read(size).decode('utf-16le')
+        payload=sys.stdin.buffer.read(size)
+        if kind==1:
+            x,y,sx,sy,ox,oy,flags=struct.unpack('<7i',payload)
+            assert (x,y,ox,oy,flags)==(100,24 if index==1 else 72,100,24,0)
+            payload=b''
+        text=payload.decode('utf-16le')
         if kind not in (0,7,8): return (kind,index,text)
     raise AssertionError('no input')
 present(1)

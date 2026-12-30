@@ -1036,7 +1036,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   if (self.actions) {
     if (pressed >= 0 && [self actionAtEvent:event] == pressed) {
       if ([self canEdit:pressed]) [self setEditingNode:pressed];
-      [self queueAction:PCCDocumentActivate node:pressed text:@""];
+      [self queuePointer:event node:pressed];
     }
     return;
   }
@@ -1249,7 +1249,8 @@ int64_t pcc_gui_document_take_event(void *handle, uint32_t *kind, uint8_t *bytes
     NSDictionary *row = view.actions.firstObject;
     NSInteger index = [row[@"index"] integerValue];
     NSString *text = row[@"text"];
-    if (text.length > capacity / 2) return -1;
+    NSData *pointer = row[@"pointer"];
+    if (text.length > capacity / 2 || pointer.length > capacity) return -1;
     [view.actions removeObjectAtIndex:0];
     if (index < 0 || index >= (NSInteger)view.nodes.count) continue;
     PCCDocumentNode *node = view.nodes[index];
@@ -1260,7 +1261,13 @@ int64_t pcc_gui_document_take_event(void *handle, uint32_t *kind, uint8_t *bytes
     uint32_t action = [row[@"kind"] unsignedIntValue];
     if (action == PCCDocumentActivate ? ![view canActivate:node] :
         (index != view.editable || ![view canEdit:index])) continue;
+    if (action == PCCDocumentActivate && !NSEqualRects(node.frame, [row[@"frame"] rectValue])) continue;
     *kind = action;
+    if (action == PCCDocumentActivate) {
+      [pointer getBytes:bytes length:pointer.length];
+      *length = (uint32_t)pointer.length;
+      return index;
+    }
     *length = (uint32_t)(text.length * 2);
     for (NSUInteger i = 0; i < text.length; ++i) {
       unichar unit = [text characterAtIndex:i];

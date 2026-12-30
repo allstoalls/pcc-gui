@@ -169,8 +169,11 @@ receives `PCC_DOCUMENT_EVENTS=1` and retains ownership of DOM focus, editing
 and display updates. After its layout queries it prints a line such as
 `T2_BROWSER_READY 3 12` to yield one input turn for frame 3 with focus on
 node 12. Use -1 when no node has focus. Read four little-endian unsigned
-32-bit words for generation, event kind, node and byte length. Only a committed
-insertion carries bytes, at most 4096 UTF-16LE code units. Handle event kinds
+32-bit words for generation, event kind, node and byte length. A committed
+insertion carries up to 4096 UTF-16LE code units. An activation carries seven
+signed 32-bit words for client, screen and element-relative coordinates (x, y)
+and a modifier mask (Shift 1, Control 2, Option 4, Command 8). A click on a
+control that moved before delivery is discarded. Handle event kinds
 from `pcc_gui_document.h`, including idle ticks and close. Drain layout
 queries before the next input turn. Keep node indexes stable until exit.
 
