@@ -47,8 +47,15 @@ static NSData *documentFrame(NSData *wire, NSArray *catalog, NSDictionary **docu
   *document = frame;
   return wire;
 }
+// A live producer owns its browser queues and may own a child session.
+// Give it EOF first so it can retire those resources in order.
 static void stopRenderer(NSTask *task, BOOL launched, NSPipe *commands, NSPipe *output, NSPipe *errors) {
   [commands.fileHandleForWriting closeFile];
+  if (commands && launched) {
+    NSTimeInterval until = NSProcessInfo.processInfo.systemUptime + 4;
+    while (task.running && NSProcessInfo.processInfo.systemUptime < until)
+      pcc_gui_metal_run_loop_pump();
+  }
   if (task.running) {
     [task terminate];
     for (int i = 0; i < 50 && task.running; i++)
@@ -124,26 +131,29 @@ static BOOL replyTextBox(void *handle, NSFileHandle *channel, NSData *line, uint
   }
   return [channel writeData:[NSData dataWithBytes:record length:sizeof(record)] error:nil];
 }
-int main(int argc, const char **argv) {
+// A route requires both a request and the producer's clean handoff exit.
+// Neither the command stream nor the renderer can name an executable.
+static const int nextDocument = 42;
+static int runDocument(int argc, const char **argv, NSString *resources, NSDictionary *info, BOOL entry) {
   @autoreleasepool {
     NSTimeInterval enteredAt = NSProcessInfo.processInfo.systemUptime;
-    NSString *resources = NSBundle.mainBundle.resourcePath;
+    BOOL paired = entry || info[@"PCCDocumentEntry"] != nil;
     NSString *renderer =
         [resources stringByAppendingPathComponent:@"translated-renderer"];
     NSString *capture = nil, *receipt = nil, *snapshot = nil;
     NSMutableArray<NSString *> *exercise = [NSMutableArray array];
-    NSArray *buttons = NSBundle.mainBundle.infoDictionary[@"TAGDocumentButtons"];
-    NSString *passwordID = NSBundle.mainBundle.infoDictionary[@"TAGDocumentPasswordInput"];
+    NSArray *buttons = info[@"TAGDocumentButtons"];
+    NSString *passwordID = info[@"TAGDocumentPasswordInput"];
     BOOL clicks = [buttons isKindOfClass:NSArray.class] && buttons.count > 0;
-    BOOL layout = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentLayout"] boolValue];
-    BOOL events = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentEvents"] boolValue];
+    BOOL layout = [info[@"PCCDocumentLayout"] boolValue];
+    BOOL events = [info[@"PCCDocumentEvents"] boolValue];
     NSString *actions = nil;
     BOOL once = NO, backgroundExercise = NO, observeLayout = NO;
     CGFloat exerciseScale = 0;
-    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     int64_t requestedWidth = [info[@"PCCDocumentWidth"] longLongValue] ?: 600;
     int64_t requestedHeight = [info[@"PCCDocumentHeight"] longLongValue] ?: 700;
     for (int i = 1; i < argc; i++) {
+      if (paired && (!strcmp(argv[i], "--renderer") || !strcmp(argv[i], "--snapshot"))) return 2;
       if (strcmp(argv[i], "--renderer") == 0 && i + 1 < argc)
         renderer = [NSString stringWithUTF8String:argv[++i]];
       else if (strcmp(argv[i], "--capture") == 0 && i + 1 < argc)
@@ -152,17 +162,20 @@ int main(int argc, const char **argv) {
         receipt = [NSString stringWithUTF8String:argv[++i]];
       else if (strcmp(argv[i], "--snapshot") == 0 && i + 1 < argc)
         snapshot = [NSString stringWithUTF8String:argv[++i]];
-      else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc)
-        requestedWidth = atoll(argv[++i]);
-      else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc)
-        requestedHeight = atoll(argv[++i]);
+      else if (strcmp(argv[i], "--width") == 0 && i + 1 < argc) {
+        ++i;
+        if (!entry) requestedWidth = atoll(argv[i]);
+      } else if (strcmp(argv[i], "--height") == 0 && i + 1 < argc) {
+        ++i;
+        if (!entry) requestedHeight = atoll(argv[i]);
+      }
       else if (strcmp(argv[i], "--activate") == 0 && i + 1 < argc)
         [exercise addObject:[NSString stringWithUTF8String:argv[++i]]];
       else if (strcmp(argv[i], "--exercise-password") == 0)
         [exercise addObject:@"@test-password"];
-      else if (strcmp(argv[i], "--layout") == 0)
+      else if (!entry && strcmp(argv[i], "--layout") == 0)
         layout = YES;
-      else if (strcmp(argv[i], "--events") == 0)
+      else if (!entry && strcmp(argv[i], "--events") == 0)
         events = YES;
       else if (strcmp(argv[i], "--exercise-events") == 0 && i + 1 < argc)
         actions = [NSString stringWithUTF8String:argv[++i]];
@@ -177,13 +190,20 @@ int main(int argc, const char **argv) {
       else if (strcmp(argv[i], "--once") == 0)
         once = YES;
     }
+    if (entry) {
+      actions = nil;
+      receipt = [receipt stringByAppendingString:@".entry"];
+      capture = [[capture stringByDeletingPathExtension] stringByAppendingString:@".entry.png"];
+    } else if (paired) {
+      [exercise removeAllObjects];
+    }
     if (requestedWidth < 1 || requestedHeight < 1 ||
         requestedWidth > 8192 || requestedHeight > 8192) return 2;
     if (observeLayout && (!once || !receipt)) return 2;
     if (exerciseScale && !backgroundExercise) return 2;
     if (layout && (clicks || snapshot)) return 2;
     if ((events && !layout) || (actions && (!events || !once))) return 2;
-    if (backgroundExercise && (!once || !actions)) return 2;
+    if (backgroundExercise && (!once || (!actions && !clicks))) return 2;
     PCCDocumentEventPump *pump = events ? [PCCDocumentEventPump new] : nil;
     pump.once = once;
     pump.receipt = receipt;
@@ -282,7 +302,8 @@ int main(int argc, const char **argv) {
 
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
-    [NSApp finishLaunching];
+    static dispatch_once_t launchOnce;
+    dispatch_once(&launchOnce, ^{ [NSApp finishLaunching]; });
     for (NSString *name in
          [[NSFileManager defaultManager] contentsOfDirectoryAtPath:resources
                                                              error:nil])
@@ -321,9 +342,11 @@ int main(int argc, const char **argv) {
       }
     }
     const NSSize exerciseSize = window.contentView.bounds.size;
-    window.styleMask |= NSWindowStyleMaskResizable;
+    if (entry) window.styleMask &= ~NSWindowStyleMaskResizable;
+    else window.styleMask |= NSWindowStyleMaskResizable;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
-    window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;
+    window.collectionBehavior |= entry ? NSWindowCollectionBehaviorFullScreenNone :
+                                         NSWindowCollectionBehaviorFullScreenPrimary;
     T2PreviewDelegate *delegate = [T2PreviewDelegate new];
     delegate.window = window;
     NSApp.delegate = delegate;
@@ -362,13 +385,14 @@ int main(int argc, const char **argv) {
     [spinner startAnimation:nil];
     // An automated exercise can draw an ordinary NSWindow behind the
     // user's work. Never manufacture a key-window or focus notification.
+    BOOL deferred = entry && launched;
     if (backgroundExercise) {
       // Do not mix external clicks and window drags with the exercise's
       // own AppKit events. Keep the ordinary foreground window interactive.
       [NSApp setActivationPolicy:NSApplicationActivationPolicyAccessory];
       window.ignoresMouseEvents = YES;
-      [window orderBack:nil];
-    } else {
+      if (!deferred) [window orderBack:nil];
+    } else if (!deferred) {
       pcc_gui_metal_window_show(handle);
     }
     NSTimeInterval windowShownAt = receipt ? NSProcessInfo.processInfo.systemUptime : 0;
@@ -379,8 +403,10 @@ int main(int argc, const char **argv) {
     }
     BOOL presented = NO, captured = NO, awaitingFrame = NO;
     BOOL rendererFailed = NO;
-    NSString *documentStatus = NSBundle.mainBundle.infoDictionary[@"PCCDocumentStatus"];
-    if (!documentStatus && clicks) documentStatus = PCC_DOCUMENT_DEFAULT_STATUS;
+    NSString *documentStatus = info[@"PCCDocumentStatus"];
+    if (!entry && !documentStatus && clicks) documentStatus = PCC_DOCUMENT_DEFAULT_STATUS;
+    BOOL requestedNext = NO;
+    NSData *route = [@"PCC_DOCUMENT_NEXT" dataUsingEncoding:NSUTF8StringEncoding];
     uint32_t generation = 0;
     NSUInteger exercised = 0;
     NSDate *start = [NSDate date];
@@ -433,6 +459,10 @@ int main(int argc, const char **argv) {
       [lock unlock];
       if (tooBig) { pcc_gui_document_status(handle, "Renderer output exceeded limit."); break; }
       if (line) {
+        if (entry && [line isEqualToData:route]) {
+          requestedNext = YES;
+          break;
+        }
         NSData *prefix = [@"T2_BROWSER_FRAME " dataUsingEncoding:NSUTF8StringEncoding];
         if (line.length >= prefix.length && memcmp(line.bytes, prefix.bytes, prefix.length) == 0) {
             if (pump.ready || pump.closed) { rendererFailed = YES; break; }
@@ -471,7 +501,13 @@ int main(int argc, const char **argv) {
                 pcc_gui_document_status(handle, "");
               NSString *title = data[@"title"];
               if (title.length)
-                window.title = events ? title : [title stringByAppendingString:@" — translated preview"];
+                window.title = (events || entry) ? title : [title stringByAppendingString:@" — translated preview"];
+              if (deferred) {
+                deferred = NO;
+                if (backgroundExercise) [window orderBack:nil];
+                else pcc_gui_metal_window_show(handle);
+                if (receipt) windowShownAt = NSProcessInfo.processInfo.systemUptime;
+              }
               [window displayIfNeeded];
             } else {
               [spinner stopAnimation:nil];
@@ -511,7 +547,7 @@ int main(int argc, const char **argv) {
           if ([phase hasPrefix:@"t2p-browser-replay: original main IPC handlers installed"])
             loading.stringValue = @"Starting window…";
           if ([phase isEqual:@"t2p-browser-replay: original preload initialization completed"])
-            loading.stringValue = NSBundle.mainBundle.infoDictionary[@"PCCDocumentOpeningLabel"] ?: PCC_DOCUMENT_DEFAULT_OPENING;
+            loading.stringValue = info[@"PCCDocumentOpeningLabel"] ?: PCC_DOCUMENT_DEFAULT_OPENING;
         }
       }
       if (presented && !captured) {
@@ -558,6 +594,7 @@ int main(int argc, const char **argv) {
             @"node_count" : @(pcc_gui_document_node_count(handle)),
             @"width" : @(window.contentView.bounds.size.width),
             @"height" : @(window.contentView.bounds.size.height),
+            @"resizable" : @((window.styleMask & NSWindowStyleMaskResizable) != 0),
             @"interactive_application" : @(pump.acknowledged),
             @"frame_number" : @(generation),
               @"document_status" : documentStatus ?: @"",
@@ -686,7 +723,7 @@ int main(int argc, const char **argv) {
         pcc_gui_document_status(handle, "Renderer stopped before the view was updated.");
         if (once) { presented = NO; break; }
       }
-      if (waitingForNavigation && -start.timeIntervalSinceNow > .5 && !navigationSpinner.superview) {
+      if (!entry && waitingForNavigation && -start.timeIntervalSinceNow > .5 && !navigationSpinner.superview) {
         NSView *document = window.contentView.subviews.lastObject;
         navigationSpinner.frame = NSMakeRect(NSWidth(document.bounds)-25, NSHeight(document.bounds)-23, 16, 16);
         [document addSubview:navigationSpinner];
@@ -707,12 +744,20 @@ int main(int argc, const char **argv) {
         [spinner stopAnimation:nil];
         loading.stringValue = @"Renderer stopped before a document was ready. "
                               @"See the diagnostic log.";
+        if (deferred && !once) {
+          pcc_gui_metal_window_show(handle);
+          deferred = NO;
+        }
         if (once)
           break;
       }
       if (!layout && -start.timeIntervalSinceNow > 180 && !presented) {
         [spinner stopAnimation:nil];
         loading.stringValue = @"Renderer timed out.";
+        if (deferred && !once) {
+          pcc_gui_metal_window_show(handle);
+          deferred = NO;
+        }
         if (once)
           break;
       }
@@ -728,7 +773,25 @@ int main(int argc, const char **argv) {
     }
     pcc_gui_metal_window_close(handle);
     NSApp.delegate = nil;
+    if (requestedNext)
+      return launched && task.terminationReason == NSTaskTerminationReasonExit &&
+             task.terminationStatus == nextDocument && (!once || exercised == exercise.count)
+             ? nextDocument : 1;
     return presented && !rendererFailed && (!events || !once || pump.closed) &&
            (!exercise.count || (generation == exercise.count + 1 && !awaitingFrame)) ? 0 : 1;
+  }
+}
+
+int main(int argc, const char **argv) {
+  @autoreleasepool {
+    NSString *resources = NSBundle.mainBundle.resourcePath;
+    NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+    NSDictionary *entry = info[@"PCCDocumentEntry"];
+    if (entry) {
+      if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"TAGDocumentButtons"] count]) return 2;
+      int result = runDocument(argc, argv, [resources stringByAppendingPathComponent:@"entry"], entry, YES);
+      if (result != nextDocument) return result;
+    }
+    return runDocument(argc, argv, resources, info, NO);
   }
 }

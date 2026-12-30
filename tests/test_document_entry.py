@@ -1,0 +1,76 @@
+"""A signed entry can only retire into the other packaged document."""
+
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+import pytest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / 'tools/package_document_app.py'
+package = runpy.run_path(str(TOOL))
+
+
+def script(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text('#!/bin/sh\nset -eu\n' + body + '\n')
+    path.chmod(0o755)
+
+
+def test_entry_profile(tmp_path):
+    profile = package['entry_profile']
+    assert profile(tmp_path, {}) is None
+    entry = dict(buttons=['next'], width=300, height=450, password_input='sample')
+    config = dict(entry=entry, events=True, layout=True, width=800, height=600)
+    with pytest.raises(ValueError, match='executable'):
+        profile(tmp_path, config)
+    renderer = tmp_path / 'entry/translated-renderer'
+    script(renderer, 'exit 0')
+    selected = profile(tmp_path, config)
+    assert selected == dict(PCCDocumentWidth=300, PCCDocumentHeight=450,
+                            PCCDocumentLayout=False, PCCDocumentEvents=False,
+                            TAGDocumentButtons=['next'], TAGDocumentPasswordInput='sample')
+    for change in (dict(renderer='/other'), dict(width=0), dict(height=True),
+                   dict(buttons=['a', 'a']), dict(events=True), dict(entry=entry)):
+        with pytest.raises(ValueError):
+            profile(tmp_path, dict(entry=entry | change))
+    renderer.rename(tmp_path / 'other')
+    renderer.symlink_to(tmp_path / 'other')
+    with pytest.raises(ValueError, match='executable'):
+        profile(tmp_path, config)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != 'darwin', reason='AppKit document host')
+def test_entry_route(tmp_path):
+    resources = tmp_path / 'resources'
+    frame = dict(schema='t2-browser-presentation-v1', width=300, height=200, nodes=[
+        dict(index=0, parent=-1, tag='', name='#document', text='',
+             attributes={}, children=[], styles=[])
+    ])
+    show = f"echo 'T2_BROWSER_FRAME {json.dumps(frame)}'"
+    script(resources / 'translated-renderer', 'test -z "${TAGC_DOCUMENT_CLICKS:-}"\n' + show)
+    script(resources / 'entry/translated-renderer',
+           'test "$TAGC_DOCUMENT_CLICKS" = 1\n'
+           'echo PCC_DOCUMENT_NEXT\n'
+           'if read -r unexpected; then exit 3; fi\n'
+           'exit "${ROUTE_TEST_STATUS:-42}"')
+    config = dict(name='Entry fixture', executable='Fixture', identifier='org.example.entry',
+                  width=300, height=200, entry=dict(buttons=['next'], width=260, height=180))
+    app = tmp_path / 'Fixture.app'
+    package['package_darwin'](resources, config, app, None)
+    host = app / 'Contents/MacOS/Fixture'
+    receipt = tmp_path / 'trace'
+    args = [host, '--once', '--receipt', receipt]
+    for status in ('0', '1'):
+        result = subprocess.run(args, env={'PATH': '/usr/bin:/bin', 'ROUTE_TEST_STATUS': status}, timeout=15)
+        assert result.returncode == 1
+        assert not receipt.exists()
+    assert subprocess.run([*args, '--renderer', '/usr/bin/false'], timeout=15).returncode == 2
+    subprocess.run(args, check=True, timeout=15)
+    assert not (tmp_path / 'trace.entry').exists()
+    result = json.loads(receipt.read_bytes())
+    assert (result['width'], result['height'], result['resizable']) == (300, 200, True)

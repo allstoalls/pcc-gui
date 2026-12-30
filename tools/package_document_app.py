@@ -9,7 +9,7 @@ import sys
 import tempfile
 
 
-def package_darwin(resources, config, output, reuse):
+def document_profile(config):
     size = {}
     for dimension in ('width', 'height'):
         if dimension not in config:
@@ -18,6 +18,44 @@ def package_darwin(resources, config, output, reuse):
         if type(value) is not int or not 1 <= value <= 8192:
             raise ValueError(f'Expected a document {dimension} from 1 to 8192')
         size['PCCDocument' + dimension.title()] = value
+    if config.get('events') and not config.get('layout'):
+        raise ValueError('Live events require a layout session')
+    if config.get('layout') and config.get('buttons'):
+        raise ValueError('Layout and legacy button commands require separate channels')
+    profile = dict(PCCDocumentLayout=bool(config.get('layout')),
+                   PCCDocumentEvents=bool(config.get('events')),
+                   TAGDocumentButtons=config.get('buttons', []), **size)
+    for key, setting in [('password_input','TAGDocumentPasswordInput'),('status','PCCDocumentStatus'),
+                         ('opening_label','PCCDocumentOpeningLabel')]:
+        if key in config:
+            profile[setting]=config[key]
+    return profile
+
+
+def entry_profile(resources, config):
+    if 'entry' not in config:
+        return None
+    entry = config['entry']
+    if not isinstance(entry, dict) or entry.keys() - {
+        'width', 'height', 'buttons', 'password_input', 'opening_label', 'status'
+    }:
+        raise ValueError('Expected an entry document with a fixed renderer')
+    buttons = entry.get('buttons')
+    if (not isinstance(buttons, list) or not buttons or
+            not all(isinstance(b, str) and b for b in buttons) or len(set(buttons)) != len(buttons)):
+        raise ValueError('An entry document needs distinct button identifiers')
+    if config.get('buttons'):
+        raise ValueError('Only the entry document can use the button channel')
+    path = resources / 'entry' / 'translated-renderer'
+    if (path.parent.is_symlink() or path.is_symlink() or not path.is_file()
+            or not path.stat().st_mode & 0o111):
+        raise ValueError('Missing executable entry/translated-renderer')
+    return document_profile(entry)
+
+
+def package_darwin(resources, config, output, reuse):
+    profile = document_profile(config)
+    entry = entry_profile(resources, config)
     executable = config['executable']
     if not executable or Path(executable).name != executable or executable in ('.', '..'):
         raise ValueError('Expected one executable filename')
@@ -28,7 +66,9 @@ def package_darwin(resources, config, output, reuse):
         shutil.copytree(resources, bundle / 'Contents/Resources')
         if reuse:
             info = plistlib.loads((reuse / 'Contents/Info.plist').read_bytes())
-            if size and not info.get('PCCDocumentInitialSize'):
+            if entry and not info.get('PCCDocumentEntryCapable'):
+                raise ValueError('The selected host cannot switch documents')
+            if ('width' in config or 'height' in config) and not info.get('PCCDocumentInitialSize'):
                 raise ValueError('Requested dimensions require a host with configurable initial size')
             if config.get('layout') and not info.get('PCCDocumentLayoutCapable'):
                 raise ValueError('A layout session needs a host with live box readback')
@@ -55,27 +95,20 @@ def package_darwin(resources, config, output, reuse):
                             str(native/'pcc_gui_metal_render_bridge.m'),*frameworks,'-o',str(target)],check=True)
         layout_capable = not reuse or info.get('PCCDocumentLayoutCapable', False)
         events_capable = not reuse or info.get('PCCDocumentEventsCapable', False)
-        if config.get('events') and not config.get('layout'):
-            raise ValueError('Live events require a layout session')
-        if config.get('layout') and config.get('buttons'):
-            raise ValueError('Layout and legacy button commands require separate channels')
+        entry_capable = not reuse or info.get('PCCDocumentEntryCapable', False)
         info = dict(CFBundleName=config['name'], CFBundleDisplayName=config['name'],
                     CFBundleIdentifier=config['identifier'], CFBundlePackageType='APPL',
                     CFBundleExecutable=executable, CFBundleVersion='1', CFBundleShortVersionString='0.1',
                     NSHighResolutionCapable=True, NSRequiresAquaSystemAppearance=True,
                     PCCDocumentInitialSize=not reuse or info.get('PCCDocumentInitialSize', False),
                     PCCDocumentLayoutCapable=layout_capable,
-                    PCCDocumentLayout=bool(config.get('layout')),
+                    PCCDocumentEntryCapable=entry_capable,
                     PCCDocumentScroll=not reuse or info.get('PCCDocumentScroll', False),
                     PCCDocumentTextRanges=not reuse or info.get('PCCDocumentTextRanges', False),
                     PCCDocumentEventsCapable=events_capable,
-                    PCCDocumentEvents=bool(config.get('events')),
-                    PCCDocumentProtocol=2, TAGDocumentButtons=config.get('buttons',[]))
-        info.update(size)
-        for key, setting in [('password_input','TAGDocumentPasswordInput'),('status','PCCDocumentStatus'),
-                             ('opening_label','PCCDocumentOpeningLabel')]:
-            if key in config:
-                info[setting]=config[key]
+                    PCCDocumentProtocol=2, **profile)
+        if entry:
+            info['PCCDocumentEntry'] = entry
         (bundle/'Contents/Info.plist').write_bytes(plistlib.dumps(info))
         subprocess.run(['codesign','--force','--deep','--sign','-',str(bundle)],check=True)
         subprocess.run(['codesign','--verify','--strict','--deep',str(bundle)],check=True)
