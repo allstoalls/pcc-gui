@@ -1218,18 +1218,23 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
   if (!n.invisible) pcc_doc_outer_shadows(n, shape, radius);
   NSColor *background =
       pcc_doc_color(n.style[@"background-color"] ?: n.style[@"background"]);
-  if (!n.invisible) {
+  // A transparent source-over fill still rasterizes its entire path on
+  // extended-range displays. Only the paint is empty. Preserve the shape
+  // for shadows and clipping, the border width and all descendant paint.
+  if (!n.invisible && background.alphaComponent > 0) {
     [background setFill];
     [shape fill];
   }
   CGFloat border = pcc_doc_border(n, n.frame.size.width);
   if (border > 0 && !n.invisible) {
     NSColor *color = pcc_doc_color(n.style[@"border-color"] ?: @"transparent");
-    [color setStroke];
-    NSBezierPath *line = pcc_doc_shape(n, NSInsetRect(n.frame, border / 2, border / 2),
-                                       MAX(0, radius - border / 2));
-    line.lineWidth = border;
-    [line stroke];
+    if (color.alphaComponent > 0) {
+      [color setStroke];
+      NSBezierPath *line = pcc_doc_shape(n, NSInsetRect(n.frame, border / 2, border / 2),
+                                         MAX(0, radius - border / 2));
+      line.lineWidth = border;
+      [line stroke];
+    }
   }
   if (pcc_doc_clips(n, YES) || pcc_doc_clips(n, NO))
     [shape addClip];

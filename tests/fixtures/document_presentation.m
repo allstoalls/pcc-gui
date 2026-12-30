@@ -342,6 +342,26 @@ int main(void) {
       CHECK(range[3] > 0 && fmod(range[3] * scale, 1) == 0);
       CHECK([details[@"borderColor"] isEqual:(@[@51,@68,@85,@128])]);
     }
+    // Omitting an alpha-zero source-over paint must not remove the box,
+    // its clipping path, its four-pixel border inset or its visible child.
+    for (NSString *fill in @[@"transparent", @"rgba(255, 0, 0, 0)", @"rgba(255, 0, 0, 0.5)"]) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"height", @"100%"), rule(@"display", @"grid"),
+                                     rule(@"place-items", @"center"), rule(@"background", @"white")]),
+        node(2, 1, @"div", @[@3], @[rule(@"width", @"80px"), rule(@"height", @"40px"),
+              rule(@"background-color", fill), rule(@"border", @"4px solid transparent"), rule(@"overflow", @"hidden")]),
+        node(3, 2, @"div", @[], @[rule(@"width", @"100px"), rule(@"height", @"30px"),
+                                   rule(@"background", @"#0000ff")])
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      CHECK(pcc_gui_document_rect(window, 3, box) == 0 && box[0] == 114 && box[2] == 100);
+      [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+      CHECK([fill containsString:@"0.5"] ? sample(112).greenComponent < .92 : sample(112).greenComponent > .98);
+      CHECK(sample(150).blueComponent > sample(150).redComponent + .5);
+      CHECK(sample(202).greenComponent > .98);
+    }
     // An opaque white child completely covers the group's backdrop.
     // Alpha on the parent must not leak its blue background into the child.
     for (NSString *alpha in @[@"0.4", @"40%"]) {
