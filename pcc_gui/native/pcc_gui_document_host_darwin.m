@@ -87,6 +87,25 @@ static BOOL replyBox(void *handle, NSFileHandle *channel, NSData *line, uint32_t
   }
   return [channel writeData:[NSData dataWithBytes:record length:sizeof(record)] error:nil];
 }
+static BOOL replyTextBox(void *handle, NSFileHandle *channel, NSData *line, uint32_t generation) {
+  NSString *query = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
+  NSScanner *scan = [NSScanner scannerWithString:query];
+  NSInteger frame, node, start, end;
+  double rect[4];
+  if (![scan scanString:@"T2_BROWSER_RANGE " intoString:nil] ||
+      ![scan scanInteger:&frame] || ![scan scanInteger:&node] ||
+      ![scan scanInteger:&start] || ![scan scanInteger:&end] || !scan.isAtEnd ||
+      frame != generation || node < 0 || start < 0 || end < start || end > UINT32_MAX ||
+      pcc_gui_document_text_rect(handle, node, (uint32_t)start, (uint32_t)end, rect)) return NO;
+  uint32_t record[8] = {CFSwapInt32HostToLittle(generation), CFSwapInt32HostToLittle((uint32_t)node),
+                        CFSwapInt32HostToLittle((uint32_t)start), CFSwapInt32HostToLittle((uint32_t)end)};
+  for (NSUInteger i = 0; i < 4; ++i) {
+    double n = rect[i] * 64;
+    if (!isfinite(n) || n < INT32_MIN || n > INT32_MAX) return NO;
+    record[i+4] = CFSwapInt32HostToLittle((uint32_t)(int32_t)llround(n));
+  }
+  return [channel writeData:[NSData dataWithBytes:record length:sizeof(record)] error:nil];
+}
 int main(int argc, const char **argv) {
   @autoreleasepool {
     NSTimeInterval enteredAt = NSProcessInfo.processInfo.systemUptime;
@@ -363,6 +382,13 @@ int main(int argc, const char **argv) {
               if (presented) pcc_gui_document_status(handle, "The view could not be updated.");
               if (once) { presented = NO; break; }
             }
+        } else if (layout && line.length >= 17 && memcmp(line.bytes, "T2_BROWSER_RANGE ", 17) == 0) {
+          if (!presented || pump.ready || pump.closed ||
+              !replyTextBox(handle, commands.fileHandleForWriting, line, generation)) {
+            fprintf(stderr, "Invalid or stale text measurement.\n");
+            rendererFailed = YES;
+            break;
+          }
         } else if (events && line.length >= 17 && memcmp(line.bytes, "T2_BROWSER_READY ", 17) == 0) {
           if (!presented || ![pump accept:line handle:handle generation:generation]) {
             fprintf(stderr, "Invalid or stale document event request.\n");

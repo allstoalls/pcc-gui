@@ -326,17 +326,19 @@ static BOOL pcc_doc_inline(PCCDocumentNode *n) {
 static BOOL pcc_doc_fully_clipped(PCCDocumentNode *node) {
   return [node.style[@"clip-path"] isEqual:@"inset(50%)"];
 }
-static void pcc_doc_runs(PCCDocumentNode *n, NSMutableAttributedString *text) {
+static NSString *pcc_doc_run_text(PCCDocumentNode *n, NSString *value) {
+  if ([n.style[@"white-space"] isEqual:@"pre-wrap"]) return value;
+  return [value stringByReplacingOccurrencesOfString:@"\\s+" withString:@" "
+                   options:NSRegularExpressionSearch range:NSMakeRange(0, value.length)];
+}
+static void pcc_doc_append_runs(PCCDocumentNode *n, NSMutableAttributedString *text,
+                                PCCDocumentNode *subject, NSUInteger *origin) {
   if (n.hidden || pcc_doc_fully_clipped(n))
     return;
   NSString *value = n.source[@"text"];
   if ([n.source[@"name"] isEqual:@"#text"] && value.length) {
-    if (![n.style[@"white-space"] isEqual:@"pre-wrap"])
-      value = [value
-        stringByReplacingOccurrencesOfString:@"\\s+"
-                                  withString:@" "
-                                     options:NSRegularExpressionSearch
-                                       range:NSMakeRange(0, value.length)];
+    if (subject == n && origin) *origin = text.length;
+    value = pcc_doc_run_text(n, value);
     NSColor *color = pcc_doc_color(n.style[@"color"] ?: @"black");
     [text appendAttributedString:
               [[NSAttributedString alloc]
@@ -349,7 +351,10 @@ static void pcc_doc_runs(PCCDocumentNode *n, NSMutableAttributedString *text) {
                       }]];
   }
   for (PCCDocumentNode *child in n.children)
-    pcc_doc_runs(child, text);
+    pcc_doc_append_runs(child, text, subject, origin);
+}
+static void pcc_doc_runs(PCCDocumentNode *n, NSMutableAttributedString *text) {
+  pcc_doc_append_runs(n, text, nil, NULL);
 }
 static BOOL pcc_doc_textbox(PCCDocumentNode *n) {
   NSString *display = n.style[@"display"];
@@ -1320,6 +1325,66 @@ int32_t pcc_gui_document_rect(void *handle, int64_t index, double *xywh) {
   xywh[1] = r.origin.y;
   xywh[2] = r.size.width;
   xywh[3] = r.size.height;
+  return 0;
+}
+int32_t pcc_gui_document_text_rect(void *handle, int64_t index, uint32_t start, uint32_t end,
+                                   double *xywh) {
+  if (!pcc_doc_known(handle) || !xywh) return 2;
+  PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
+  if (!view || index < 0 || index >= (int64_t)view.nodes.count) return 3;
+  PCCDocumentNode *subject = view.nodes[index], *owner = subject;
+  NSString *source = subject.source[@"text"];
+  if (![subject.source[@"name"] isEqual:@"#text"] || start > end || end > source.length) return 3;
+  for (int i = 0; i < 4; ++i) xywh[i] = 0;
+  pcc_doc_layout(view.nodes[0], view.bounds);
+  // Inline descendants of the painted text box share one attributed string.
+  // Never measure a detached or hidden wrapper as an independent line.
+  for (NSUInteger depth = 0; depth < view.nodes.count && NSIsEmptyRect(owner.frame); ++depth) {
+    NSInteger at = [owner.source[@"parent"] integerValue];
+    if (at < 0 || at >= (NSInteger)view.nodes.count || owner.hidden) return 0;
+    owner = view.nodes[at];
+  }
+  if (!pcc_doc_textbox(owner) || NSIsEmptyRect(owner.frame)) return 0;
+  NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
+  NSUInteger origin = NSNotFound;
+  pcc_doc_append_runs(owner, text, subject, &origin);
+  if (origin == NSNotFound) return 0;
+  NSUInteger low = origin + pcc_doc_run_text(subject, [source substringToIndex:start]).length;
+  NSUInteger high = origin + pcc_doc_run_text(subject, [source substringToIndex:end]).length;
+  NSRect box = pcc_doc_inner(owner);
+  NSArray<NSValue *> *parts = pcc_doc_lines(owner, text, box.size.width);
+  BOOL centered = [owner.style[@"text-align"] isEqual:@"center"] ||
+                  [owner.style[@"justify-content"] isEqual:@"center"];
+  CGFloat y = NSMinY(box);
+  if ([owner.style[@"align-items"] isEqual:@"center"])
+    y += (box.size.height - owner.lineHeight * parts.count) / 2;
+  NSRect result = NSZeroRect;
+  BOOL measured = NO;
+  for (NSValue *part in parts) {
+    NSRange range = part.rangeValue;
+    NSUInteger a = MAX(low, range.location), b = MIN(high, NSMaxRange(range));
+    if (a < b || (a == b && low == high)) {
+      NSAttributedString *fragment = [text attributedSubstringFromRange:range];
+      CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)fragment);
+      CGFloat ascent = 0, descent = 0;
+      CGFloat width = CTLineGetTypographicBounds(line, &ascent, &descent, NULL);
+      CGFloat first = CTLineGetOffsetForStringIndex(line, a - range.location, NULL);
+      CGFloat last = CTLineGetOffsetForStringIndex(line, b - range.location, NULL);
+      CFRelease(line);
+      CGFloat height = ascent + descent;
+      CGFloat x = NSMinX(box) + (centered ? (box.size.width - width) / 2 : 0);
+      NSRect fragmentRect = NSMakeRect(x + MIN(first, last), y + (owner.lineHeight - height) / 2,
+                                       fabs(last - first), height);
+      result = measured ? NSUnionRect(result, fragmentRect) : fragmentRect;
+      measured = YES;
+      if (low == high) break;
+    }
+    y += owner.lineHeight;
+  }
+  xywh[0] = NSMinX(result);
+  xywh[1] = NSMinY(result);
+  xywh[2] = result.size.width;
+  xywh[3] = result.size.height;
   return 0;
 }
 int32_t pcc_gui_document_measure(void *handle, int64_t index, PCCDocumentBox *box) {

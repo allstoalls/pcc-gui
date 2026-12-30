@@ -177,6 +177,12 @@ control that moved before delivery is discarded. Handle event kinds
 from `pcc_gui_document.h`, including idle ticks and close. Drain layout
 queries before the next input turn. Keep node indexes stable until exit.
 
+A renderer can ask for the geometry of one UTF-16 text span with
+`T2_BROWSER_RANGE 3 42 6 8` (generation, Text node, start, end). The 32-byte
+reply echoes the four unsigned words and adds signed x, y, width and height
+in units of 1/64 CSS pixel. An empty span measures the caret. The provider
+uses the same runs, line breaks and alignment as painting, including wraps.
+
 `tests/test_document_events.py` exercises an AppKit window, its first responder,
 a text commit, deletion, Return, a second click and a visible result. For a
 one-shot test, pass `--once --exercise-events FILE` with an array such as

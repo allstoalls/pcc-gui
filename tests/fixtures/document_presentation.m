@@ -176,6 +176,16 @@ int main(void) {
     assert(pcc_gui_document_present(window, data.bytes, data.length) == 0);
     assert(pcc_gui_document_rect(window, 1, box) == 0);
     assert(box[2] == 90 && box[3] > 36 && fmod(box[3], 18) == 0);
+    double range[4], caret[4];
+    assert(pcc_gui_document_text_rect(window, 2, 0, 1, range) == 0);
+    assert(range[2] > 0 && range[3] > 0);
+    assert(pcc_gui_document_text_rect(window, 2, 1, 1, caret) == 0);
+    assert(caret[0] == range[0] + range[2] && caret[2] == 0 && caret[3] == range[3]);
+    assert(pcc_gui_document_text_rect(window, 2, 1, 0, caret) == 3);
+    assert(pcc_gui_document_text_rect(window, 2, 0, 999, caret) == 3);
+    assert(pcc_gui_document_text_rect(window, 1, 0, 0, caret) == 3);
+    assert(pcc_gui_document_text_rect(window, 2, 0, 52, range) == 0);
+    assert(range[3] > 36);
     double wrapped = box[3];
     [view setFrameSize:NSMakeSize(48, 200)];
     assert(pcc_gui_document_rect(window, 1, box) == 0);
