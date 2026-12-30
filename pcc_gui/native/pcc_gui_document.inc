@@ -1973,18 +1973,28 @@ int64_t pcc_gui_document_take_event(void *handle, uint32_t *kind, uint8_t *bytes
 }
 int64_t pcc_gui_document_take_password_edit(void *handle, uint8_t *bytes,
                                             uint32_t capacity, uint32_t *length) {
-  if (!pcc_doc_known(handle) || !bytes || !length) return -1;
+  uint32_t start, end;
+  return pcc_gui_document_take_password_selection(handle, bytes, capacity, length, &start, &end);
+}
+int64_t pcc_gui_document_take_password_selection(void *handle, uint8_t *bytes,
+    uint32_t capacity, uint32_t *length, uint32_t *start, uint32_t *end) {
+  if (!pcc_doc_known(handle) || !bytes || !length || !start || !end) return -1;
   PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
   if (!view.edited || !view.password) return -1;
-  NSString *text = view.password.currentEditor.string ?: view.password.stringValue;
+  NSText *editor = view.password.currentEditor;
+  NSString *text = editor.string ?: view.password.stringValue;
   NSUInteger size = text.length * 2;
   if (text.length > 4096 || size > capacity) return -1;
+  NSRange selected = editor ? editor.selectedRange : NSMakeRange(text.length, 0);
+  if (selected.location > text.length || selected.length > text.length - selected.location) return -1;
   for (NSUInteger i = 0; i < text.length; i++) {
     unichar unit = [text characterAtIndex:i];
     bytes[2*i] = unit & 255;
     bytes[2*i+1] = unit >> 8;
   }
   *length = (uint32_t)size;
+  *start = (uint32_t)selected.location;
+  *end = (uint32_t)NSMaxRange(selected);
   view.edited = NO;
   return view.passwordNode;
 }

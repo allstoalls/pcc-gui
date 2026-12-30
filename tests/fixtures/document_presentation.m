@@ -137,6 +137,15 @@ int main(void) {
     CHECK(pcc_gui_document_take_password_edit(window, edit, 8, &count) == 3);
     CHECK(count == 8 && memcmp(edit, "t\0e\0s\0t\0", 8) == 0);
     CHECK(pcc_gui_document_take_password_edit(window, edit, 8, &count) == -1);
+    [(NSTextView *)field.currentEditor insertText:@"A😀B" replacementRange:NSMakeRange(0, 4)];
+    field.currentEditor.selectedRange = NSMakeRange(1, 2);
+    uint32_t start = 0, end = 0;
+    CHECK(pcc_gui_document_take_password_selection(window, edit, 8, &count, &start, NULL) == -1);
+    CHECK(pcc_gui_document_take_password_selection(window, edit, 8, &count, &start, &end) == 3);
+    CHECK(count == 8 && start == 1 && end == 3);
+    CHECK(pcc_gui_document_take_password_edit(window, edit, 8, &count) == -1);
+    [(NSTextView *)field.currentEditor insertText:@"test" replacementRange:NSMakeRange(0, 4)];
+    CHECK(pcc_gui_document_take_password_edit(window, edit, 8, &count) == 3);
     CHECK(pcc_gui_document_present_with_password(window, data.bytes, data.length, 3) == 0);
     CHECK(field.currentEditor && [field.currentEditor.string isEqual:@"test"]);
     fieldNode[@"attributes"] = @{@"type":@"password", @"id":@"pw", @"disabled":@""};

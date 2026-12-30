@@ -13,6 +13,10 @@ int32_t pcc_gui_document_present_with_password(void *window, const uint8_t *json
  * node index, or -1 when no edit is pending. Never exposes text via frames. */
 int64_t pcc_gui_document_take_password_edit(void *window, uint8_t *bytes,
                                             uint32_t capacity, uint32_t *length);
+/* Consume the same replacement with two UTF-16 offsets from the same
+ * field editor. The end is exclusive. Neither offset appears in a frame. */
+int64_t pcc_gui_document_take_password_selection(void *window, uint8_t *bytes,
+    uint32_t capacity, uint32_t *length, uint32_t *start, uint32_t *end);
 /* Per-presented-frame, opt-in button activation. Main thread only.
  * A newly presented view has no enabled buttons and no pending click. */
 int32_t pcc_gui_document_enable_button(void *window, int64_t node);

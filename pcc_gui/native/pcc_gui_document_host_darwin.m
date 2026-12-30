@@ -784,8 +784,9 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
         }
         if (!awaitingFrame) {
           uint8_t input[8192];
-          uint32_t length = 0;
-          int64_t edited = pcc_gui_document_take_password_edit(handle, input, sizeof(input), &length);
+          uint32_t length = 0, selectionStart = 0, selectionEnd = 0;
+          int64_t edited = pcc_gui_document_take_password_selection(handle, input, sizeof(input),
+              &length, &selectionStart, &selectionEnd);
           NSInteger target = edited;
           if (edited < 0 && pendingButtonID) {
             for (NSDictionary *node in currentDocument[@"nodes"]) {
@@ -798,14 +799,20 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
           }
           if (target >= 0) {
             uint32_t tag = (uint32_t)target | (edited >= 0 ? 0x80000000u : 0u);
+            BOOL selected = edited >= 0 && [currentDocument[@"inputSelection"] isEqual:@YES];
+            if (selected) tag |= 0x40000000u;
             uint32_t words[3] = {CFSwapInt32HostToLittle(generation), CFSwapInt32HostToLittle(tag),
                                  CFSwapInt32HostToLittle(length)};
             NSMutableData *record = [NSMutableData dataWithBytes:words length:edited >= 0 ? 12 : 8];
             if (edited >= 0) [record appendBytes:input length:length];
+            if (selected) {
+              uint32_t range[2] = {CFSwapInt32HostToLittle(selectionStart), CFSwapInt32HostToLittle(selectionEnd)};
+              [record appendBytes:range length:sizeof(range)];
+            }
             BOOL sent = [commands.fileHandleForWriting writeData:record error:nil];
             if (edited >= 0) {
               for (uint32_t i = 0; i < length; ++i) ((volatile uint8_t *)input)[i] = 0;
-              [record resetBytesInRange:NSMakeRange(12, length)];
+              [record resetBytesInRange:NSMakeRange(12, record.length - 12)];
             }
             if (!sent) { presented = NO; break; }
             if (receipt) requestedAt = NSProcessInfo.processInfo.systemUptime;

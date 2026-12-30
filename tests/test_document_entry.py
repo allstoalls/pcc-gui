@@ -67,6 +67,9 @@ def test_password_requires_host_that_can_accept_focus(tmp_path):
                                                   width=260, height=180))
     with pytest.raises(ValueError, match='logical focus'):
         package['package_darwin'](resources, config, tmp_path / 'New.app', tmp_path / 'old.app')
+    info.write_bytes(plistlib.dumps(dict(PCCDocumentEntryCapable=True, PCCDocumentSecureFocus=True)))
+    with pytest.raises(ValueError, match='UTF-16 selection'):
+        package['package_darwin'](resources, config, tmp_path / 'Next.app', tmp_path / 'old.app')
 
 
 @pytest.mark.integration
@@ -92,6 +95,7 @@ def test_entry_route(tmp_path):
                   entry=dict(buttons=['next'], width=260, height=180))
     app = tmp_path / 'Fixture.app'
     package['package_darwin'](resources, config, app, None)
+    assert plistlib.loads((app / 'Contents/Info.plist').read_bytes())['PCCDocumentInputSelection']
     host = app / 'Contents/MacOS/Fixture'
     receipt = tmp_path / 'trace'
     args = [host, '--once', '--receipt', receipt]
