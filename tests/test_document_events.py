@@ -34,6 +34,7 @@ def present(generation, text=''):
              node(2,1,'',[],{},text), node(3,0,'button',[],{'aria-label':'Apply'})]
     if generation == 4:
         nodes[1]['attributes']['data-state']='done'
+        nodes[3]['attributes']={'aria-label':'Reset','disabled':''}
     print('T2_BROWSER_FRAME '+json.dumps(dict(schema='t2-browser-presentation-v1',width=400,height=300,nodes=nodes)))
     print('T2_BROWSER_BOX',generation,1,flush=True)
     current,index,x,y,w,h,*_ = struct.unpack('<II14i',sys.stdin.buffer.read(64))
@@ -95,6 +96,7 @@ assert event(4,-1)==(6,0,'')
         dict(action='backspace'), dict(action='enter'),
         dict(action='click', attribute='aria-label', value='Apply'),
         dict(action='wait', text='Applied', attribute='data-state', value='done'),
+        dict(action='wait-element', attribute='aria-label', value='Reset'),
     ]))
     receipt = tmp_path / 'receipt'
     command = [app / 'Contents/MacOS/Document', '--once',
@@ -103,8 +105,13 @@ assert event(4,-1)==(6,0,'')
     assert invalid.returncode == 2
     result = subprocess.run([*command, '--background-exercise'], timeout=25, capture_output=True)
     assert result.returncode == 0, (result.stderr, (tmp_path/'receipt.stderr').read_bytes())
-    assert json.loads((tmp_path / 'receipt.events.json').read_bytes()) == dict(
-        generation=4, focused_node=-1, events=5, steps=6, interactive=True, closed=True)
+    result = json.loads((tmp_path / 'receipt.events.json').read_bytes())
+    assert result.pop('first_ready_generation') == 1
+    first = result.pop('first_ready_seconds')
+    times = result.pop('step_seconds')
+    assert len(times) == 7 and sorted(times) == times and 0 <= first <= times[0]
+    assert result == dict(
+        generation=4, focused_node=-1, events=5, steps=7, interactive=True, closed=True)
     ready = json.loads((tmp_path / 'receipt.3').read_bytes())
     assert ready['interactive_application']
     assert (ready['width'], ready['height'], ready['document_status']) == (400, 300, '')

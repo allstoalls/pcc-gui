@@ -39,6 +39,8 @@ int32_t pcc_gui_document_text_rect(void *window, int64_t node, uint32_t start,
 /* A connected text node with a painted range in the visible viewport.
  * Unlike geometry, this includes inherited visibility and ancestor clips. */
 int32_t pcc_gui_document_visible_text(void *window, int64_t node);
+/* A connected principal box in the viewport, regardless of enabled state. */
+int32_t pcc_gui_document_visible_box(void *window, int64_t node);
 /* The current principal box in CSS pixels. The renderer and geometry
  * queries share the same layout pass, including the current view bounds. */
 typedef struct {

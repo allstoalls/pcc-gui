@@ -277,6 +277,7 @@ int main(void) {
       CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[2] == 120 && box[3] == 24);
       CHECK(pcc_gui_document_text_rect(window, 3, 0, 7, range) == 0 && range[2] > 0);
       CHECK(pcc_gui_document_visible_text(window, 3) == [visibility isEqual:@"visible"]);
+      CHECK(pcc_gui_document_visible_box(window, 2) == [visibility isEqual:@"visible"]);
       CHECK(pcc_gui_document_enable_button(window, 2) == 0);
       [view mouseDown:mouse(NSEventTypeLeftMouseDown,point)];
       [view mouseUp:mouse(NSEventTypeLeftMouseUp,point)];

@@ -1605,15 +1605,19 @@ int32_t pcc_gui_document_text_rect(void *handle, int64_t index, uint32_t start, 
   xywh[3] = result.size.height;
   return 0;
 }
-int32_t pcc_gui_document_visible_text(void *handle, int64_t index) {
+static int32_t pcc_doc_visible_region(void *handle, int64_t index, BOOL text) {
   if (!pcc_doc_known(handle)) return 0;
   PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
   if (!view || index < 0 || index >= (int64_t)view.nodes.count) return 0;
   PCCDocumentNode *node = view.nodes[index];
-  NSUInteger length = [node.source[@"text"] length];
-  if (node.invisible || node.opacity <= 0 || !length || length > UINT32_MAX) return 0;
+  if (node.invisible || node.opacity <= 0) return 0;
   double r[4];
-  if (pcc_gui_document_text_rect(handle, index, 0, (uint32_t)length, r)) return 0;
+  if (text) {
+    NSUInteger length = [node.source[@"text"] length];
+    if (!length || length > UINT32_MAX ||
+        pcc_gui_document_text_rect(handle, index, 0, (uint32_t)length, r)) return 0;
+  } else if ([node.style[@"display"] isEqual:@"contents"] ||
+             pcc_gui_document_rect(handle, index, r)) return 0;
   NSRect visible = NSIntersectionRect(view.bounds, NSMakeRect(r[0], r[1], r[2], r[3]));
   for (PCCDocumentNode *at = node; at; at = at.container) {
     if (at.hidden || pcc_doc_fully_clipped(at) || NSIsEmptyRect(visible)) return 0;
@@ -1622,6 +1626,12 @@ int32_t pcc_gui_document_visible_text(void *handle, int64_t index) {
     if (at == view.nodes[0]) return !NSIsEmptyRect(visible);
   }
   return 0;
+}
+int32_t pcc_gui_document_visible_text(void *handle, int64_t index) {
+  return pcc_doc_visible_region(handle, index, YES);
+}
+int32_t pcc_gui_document_visible_box(void *handle, int64_t index) {
+  return pcc_doc_visible_region(handle, index, NO);
 }
 int32_t pcc_gui_document_measure(void *handle, int64_t index, PCCDocumentBox *box) {
   if (!box) return 2;

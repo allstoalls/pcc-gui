@@ -6,7 +6,9 @@
 @property NSInteger focus;
 @property NSInteger expectedTarget;
 @property NSUInteger delivered, step, retries;
-@property NSTimeInterval deadline;
+@property NSTimeInterval deadline, launchedAt, firstReady;
+@property uint32_t firstGeneration;
+@property NSMutableArray<NSNumber *> *completedAt;
 @property NSArray *exercise;
 @property NSString *receipt;
 @end
@@ -21,6 +23,11 @@
       current != generation || pcc_gui_document_bind_events(handle, focus)) return NO;
   self.generation = generation;
   self.focus = focus;
+  if (!self.acknowledged && self.receipt) {
+    self.firstReady = NSProcessInfo.processInfo.systemUptime - self.launchedAt;
+    self.firstGeneration = generation;
+    self.completedAt = [NSMutableArray array];
+  }
   self.acknowledged = YES;
   self.ready = YES;
   return YES;
@@ -29,6 +36,9 @@
   if (!self.receipt) return;
   NSDictionary *row = @{@"generation":@(self.generation), @"focused_node":@(self.focus),
                          @"events":@(self.delivered), @"steps":@(self.step),
+                         @"first_ready_seconds":@(self.firstReady),
+                         @"first_ready_generation":@(self.firstGeneration),
+                         @"step_seconds":self.completedAt ?: @[],
                          @"interactive":@(self.acknowledged), @"closed":@(self.closed)};
   [[NSJSONSerialization dataWithJSONObject:row options:0 error:nil]
       writeToFile:[self.receipt stringByAppendingString:@".events.json"] atomically:YES];
@@ -40,6 +50,19 @@
   if (![step isKindOfClass:NSDictionary.class]) return -1;
   NSString *action = step[@"action"];
   self.expectedTarget = self.focus;
+  // A control can reappear disabled after an operation. Waiting for
+  // its visible box must never send a click or depend on enabled state.
+  if ([action isEqual:@"wait-element"]) {
+    NSString *key = step[@"attribute"], *value = step[@"value"];
+    if (![key isKindOfClass:NSString.class] || !key.length ||
+        ![value isKindOfClass:NSString.class]) return -1;
+    for (NSDictionary *node in document[@"nodes"]) {
+      if ([node[@"attributes"][key] isEqual:value] &&
+          pcc_gui_document_visible_box((__bridge void *)window, [node[@"index"] integerValue]))
+        return 2;
+    }
+    return 0;
+  }
   if ([action isEqual:@"wait"]) {
     if (![step[@"text"] isKindOfClass:NSString.class] || ![step[@"text"] length]) return -1;
     NSString *key = step[@"attribute"], *value = step[@"value"];
@@ -126,6 +149,7 @@
       if (result > 0) {
         self.retries = 0;
         self.step++;
+        [self.completedAt addObject:@(NSProcessInfo.processInfo.systemUptime - self.launchedAt)];
         expect = result == 1;
       }
     }

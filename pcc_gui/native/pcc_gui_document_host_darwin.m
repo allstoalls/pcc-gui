@@ -269,6 +269,7 @@ int main(int argc, const char **argv) {
     NSError *error = nil;
     BOOL launched = [task launchAndReturnError:&error];
     NSTimeInterval launchedAt = NSProcessInfo.processInfo.systemUptime;
+    pump.launchedAt = launchedAt;
 
     [NSApplication sharedApplication];
     [NSApp setActivationPolicy:NSApplicationActivationPolicyRegular];
