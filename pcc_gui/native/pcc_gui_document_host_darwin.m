@@ -200,6 +200,7 @@ int main(int argc, const char **argv) {
     NSMutableData *buffer = [NSMutableData data],
                   *diagnostic = [NSMutableData data];
     __block BOOL overflow = NO, outputClosed = NO;
+    __block NSUInteger consumed = 0;
     if (snapshot) {
       NSData *cached = [NSData dataWithContentsOfFile:snapshot];
       if (cached) {
@@ -213,10 +214,16 @@ int main(int argc, const char **argv) {
       NSData *data = file.availableData;
       [lock lock];
       if (!data.length) outputClosed = YES;
-      if (buffer.length + data.length <= 16 * 1024 * 1024)
+      const NSUInteger limit = 16 * 1024 * 1024;
+      if (buffer.length - consumed + data.length <= limit) {
+        if (consumed && (consumed >= 1024 * 1024 || buffer.length + data.length > limit)) {
+          [buffer replaceBytesInRange:NSMakeRange(0, consumed) withBytes:NULL length:0];
+          consumed = 0;
+        }
         [buffer appendData:data];
-      else
+      } else {
         overflow = YES;
+      }
       [lock unlock];
       if (!data.length)
         file.readabilityHandler = nil;
@@ -318,20 +325,32 @@ int main(int argc, const char **argv) {
     navigationSpinner.style = NSProgressIndicatorStyleSpinning;
     navigationSpinner.controlSize = NSControlSizeSmall;
     navigationSpinner.autoresizingMask = NSViewMinXMargin | NSViewMinYMargin;
+    BOOL bufferedLines = NO;
+    NSTimeInterval nextPump = 0;
     while (!pcc_gui_metal_window_is_closed(handle)) { @autoreleasepool {
-      pcc_gui_metal_run_loop_pump();
+      // The window pump can sleep for 20 ms. Service it regularly during a
+      // burst, without imposing that idle delay on every line in the pipe.
+      if (!bufferedLines || NSProcessInfo.processInfo.systemUptime >= nextPump) {
+        pcc_gui_metal_run_loop_pump();
+        nextPump = NSProcessInfo.processInfo.systemUptime + .008;
+      }
       [lock lock];
       BOOL tooBig = overflow;
       NSData *line = nil;
-      if (buffer.length && !tooBig) {
-        const uint8_t *start = buffer.bytes;
-        const uint8_t *end = memchr(start, '\n', buffer.length);
+      if (buffer.length > consumed && !tooBig) {
+        const uint8_t *start = (const uint8_t *)buffer.bytes + consumed;
+        const uint8_t *end = memchr(start, '\n', buffer.length - consumed);
         if (end) {
           NSUInteger count = end - start;
-          line = [buffer subdataWithRange:NSMakeRange(0, count)];
-          [buffer replaceBytesInRange:NSMakeRange(0, count + 1) withBytes:NULL length:0];
+          line = [buffer subdataWithRange:NSMakeRange(consumed, count)];
+          consumed += count + 1;
+          if (consumed == buffer.length) {
+            buffer.length = 0;
+            consumed = 0;
+          }
         }
       }
+      bufferedLines = line != nil && consumed < buffer.length;
       // Task termination may precede the last pipe callback. Consume every
       // complete output line before deciding that a frame is missing.
       BOOL drained = (!launched || outputClosed) && !line;

@@ -21,7 +21,8 @@ def test_final_frame_after_diagnostics(tmp_path):
     ])
     renderer.write_text(
         "#!/bin/sh\nsleep 2.2\n"
-        "i=0\nwhile [ $i -lt 128 ]; do echo phase; i=$((i+1)); done\n"
+        # A separate blocking AppKit wait per record would exceed the timeout.
+        "i=0\nwhile [ $i -lt 1536 ]; do echo phase; i=$((i+1)); done\n"
         "printf '%s' 'T2_BROWSER_'\n"
         f"echo 'FRAME {json.dumps(frame)}'\n"
     )
