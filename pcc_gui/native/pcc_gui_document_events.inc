@@ -42,23 +42,30 @@
   self.expectedTarget = self.focus;
   if ([action isEqual:@"wait"]) {
     if (![step[@"text"] isKindOfClass:NSString.class] || ![step[@"text"] length]) return -1;
+    NSString *key = step[@"attribute"], *value = step[@"value"];
+    if ((key || value) && (![key isKindOfClass:NSString.class] || !key.length ||
+                           ![value isKindOfClass:NSString.class])) return -1;
     NSArray *nodes = document[@"nodes"];
     for (NSDictionary *node in nodes) {
       if (![node[@"name"] isEqual:@"#text"] || ![node[@"text"] isEqual:step[@"text"]]) continue;
       NSInteger parent = [node[@"parent"] integerValue];
-      BOOL visible = NO;
+      // Require the text's own painted line to intersect the window. A
+      // visible container can have off-screen or unpainted text children.
+      double r[4];
+      if ([node[@"text"] length] > UINT32_MAX ||
+          pcc_gui_document_text_rect((__bridge void *)window, [node[@"index"] integerValue],
+                                     0, (uint32_t)[node[@"text"] length], r) ||
+          r[2] <= 0 || r[3] <= 0 ||
+          !NSIntersectsRect(window.contentView.bounds, NSMakeRect(r[0], r[1], r[2], r[3]))) continue;
+      BOOL matched = !key;
       for (NSUInteger depth = 0; parent > 0 && parent < (NSInteger)nodes.count && depth < nodes.count; ++depth) {
         NSDictionary *ancestor = nodes[parent];
         if (ancestor[@"attributes"][@"hidden"] || [ancestor[@"tag"] isEqual:@"style"] ||
-            [ancestor[@"tag"] isEqual:@"script"]) { visible = NO; break; }
-        PCCDocumentBox box;
-        if (!pcc_gui_document_measure((__bridge void *)window, parent, &box) &&
-            box.width > 0 && box.height > 0 &&
-            NSIntersectsRect(window.contentView.bounds, NSMakeRect(box.x, box.y, box.width, box.height)))
-          visible = YES;
+            [ancestor[@"tag"] isEqual:@"script"]) { matched = NO; break; }
+        if (key && [ancestor[@"attributes"][key] isEqual:value]) matched = YES;
         parent = [ancestor[@"parent"] integerValue];
       }
-      if (visible && parent == 0) return 2;
+      if (matched && parent == 0) return 2;
     }
     return 0;
   }
