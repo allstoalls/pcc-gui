@@ -205,6 +205,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSDictionary *source;
 @property NSMutableDictionary *style;
 @property NSMutableArray<PCCDocumentNode *> *children;
+@property (weak) PCCDocumentNode *container;
 @property NSRect frame;
 @property NSPoint scroll;
 @property BOOL hasLayout, measured;
@@ -403,6 +404,10 @@ static CGFloat pcc_doc_gap(PCCDocumentNode *n, BOOL row, CGFloat basis) {
   if (!value) value = row ? gap.lastObject : gap.firstObject;
   return pcc_doc_length(value, basis, n.fontSize, 0);
 }
+static BOOL pcc_doc_out_of_flow(PCCDocumentNode *node) {
+  NSString *position = node.style[@"position"];
+  return [position isEqual:@"absolute"] || [position isEqual:@"fixed"];
+}
 static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
   if (n.hidden)
     return NSZeroSize;
@@ -437,14 +442,16 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
     CGFloat gap = flex ? pcc_doc_gap(n, row, row ? available : 0) : 0;
     NSUInteger count = 0;
     for (PCCDocumentNode *c in n.children) {
-      if (c.hidden || ([c.source[@"name"] isEqual:@"#text"] &&
+      if (c.hidden || pcc_doc_out_of_flow(c) || ([c.source[@"name"] isEqual:@"#text"] &&
                        !pcc_doc_trim(c.source[@"text"]).length))
         continue;
       NSSize size = pcc_doc_measure(c, available);
       CGFloat height = size.height + pcc_doc_edge(c, @"margin", @"top", available) +
                        pcc_doc_edge(c, @"margin", @"bottom", available);
       CGFloat space = count++ ? gap : 0;
-      w = row ? w + space + size.width : MAX(w, size.width);
+      CGFloat outer = size.width + pcc_doc_edge(c, @"margin", @"left", available) +
+                      pcc_doc_edge(c, @"margin", @"right", available);
+      w = row ? w + space + outer : MAX(w, outer);
       h = row ? MAX(h, height) : h + space + height;
     }
   }
@@ -500,6 +507,31 @@ static NSArray<NSNumber *> *pcc_doc_grid_lines(NSString *definition, CGFloat siz
   }
   return lines;
 }
+// A positioned descendant has a containing block even when it contributes
+// neither a flex gap nor a grid track. Fixed boxes use the document viewport.
+static NSRect pcc_doc_positioned_frame(PCCDocumentNode *node, NSRect fallback) {
+  PCCDocumentNode *owner = node.container;
+  BOOL fixed = [node.style[@"position"] isEqual:@"fixed"];
+  while (owner.container &&
+         (fixed || !owner.style[@"position"] || [owner.style[@"position"] isEqual:@"static"]))
+    owner = owner.container;
+  NSRect block = owner.frame;
+  if (!fixed) block = NSOffsetRect(block, -owner.scroll.x, -owner.scroll.y);
+  CGFloat left = pcc_doc_length(node.style[@"left"], block.size.width, node.fontSize, NAN);
+  CGFloat right = pcc_doc_length(node.style[@"right"], block.size.width, node.fontSize, NAN);
+  CGFloat top = pcc_doc_length(node.style[@"top"], block.size.height, node.fontSize, NAN);
+  CGFloat bottom = pcc_doc_length(node.style[@"bottom"], block.size.height, node.fontSize, NAN);
+  NSSize natural = pcc_doc_measure(node, block.size.width);
+  CGFloat w = pcc_doc_length(node.style[@"width"], block.size.width, node.fontSize,
+                            isfinite(left + right) ? MAX(0, block.size.width - left - right) : natural.width);
+  CGFloat h = pcc_doc_length(node.style[@"height"], block.size.height, node.fontSize,
+                            isfinite(top + bottom) ? MAX(0, block.size.height - top - bottom) : natural.height);
+  CGFloat x = isfinite(left) ? NSMinX(block) + left :
+              isfinite(right) ? NSMaxX(block) - right - w : NSMinX(fallback);
+  CGFloat y = isfinite(top) ? NSMinY(block) + top :
+              isfinite(bottom) ? NSMaxY(block) - bottom - h : NSMinY(fallback);
+  return NSMakeRect(x, y, w, h);
+}
 static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
   // Layout, drawing and synchronous box queries share the same immutable
   // tree. A resize changes the frame. A document commit replaces every node.
@@ -514,10 +546,14 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
   NSRect box = pcc_doc_inner(n);
   NSString *display = n.style[@"display"] ?: @"block";
   NSMutableArray *children = [NSMutableArray array];
-  for (PCCDocumentNode *c in n.children)
-    if (!c.hidden && (![c.source[@"name"] isEqual:@"#text"] ||
-                      pcc_doc_trim(c.source[@"text"]).length))
+  for (PCCDocumentNode *c in n.children) {
+    if (c.hidden || ([c.source[@"name"] isEqual:@"#text"] &&
+                     !pcc_doc_trim(c.source[@"text"]).length)) continue;
+    if (pcc_doc_out_of_flow(c))
+      pcc_doc_layout(c, pcc_doc_positioned_frame(c, box));
+    else
       [children addObject:c];
+  }
   if ([display isEqual:@"grid"]) {
     NSArray<NSNumber *> *xs = pcc_doc_grid_lines(n.style[@"grid-template-columns"],
                                                     box.size.width, n.fontSize);
@@ -557,6 +593,11 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
     CGFloat axis = column ? box.size.height : box.size.width,
             gap = pcc_doc_gap(n, !column, axis),
             fixed = gap * MAX(0, (NSInteger)children.count - 1), grow = 0;
+    NSString *start = column ? @"margin-top" : @"margin-left";
+    NSString *end = column ? @"margin-bottom" : @"margin-right";
+    NSString *near = column ? @"margin-left" : @"margin-top";
+    NSString *far = column ? @"margin-right" : @"margin-bottom";
+    NSUInteger autoMargins = 0;
     NSMutableArray *bases = [NSMutableArray array],
                    *grows = [NSMutableArray array];
     for (PCCDocumentNode *c in children) {
@@ -577,13 +618,16 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
       }
       [bases addObject:@(size)];
       [grows addObject:@(g)];
-      fixed += size;
+      fixed += size + pcc_doc_length(c.style[start], box.size.width, c.fontSize, 0) +
+               pcc_doc_length(c.style[end], box.size.width, c.fontSize, 0);
+      autoMargins += [c.style[start] isEqual:@"auto"] + [c.style[end] isEqual:@"auto"];
       grow += g;
     }
+    CGFloat margin = !grow && autoMargins ? MAX(0, axis - fixed) / autoMargins : 0;
     CGFloat offset = 0;
-    if (grow == 0 && [n.style[@"justify-content"] isEqual:@"center"])
+    if (grow == 0 && !autoMargins && [n.style[@"justify-content"] isEqual:@"center"])
       offset = MAX(0, axis - fixed) / 2;
-    if (grow == 0 && [n.style[@"justify-content"] isEqual:@"space-between"] &&
+    if (grow == 0 && !autoMargins && [n.style[@"justify-content"] isEqual:@"space-between"] &&
         children.count > 1)
       gap += MAX(0, axis - fixed) / (children.count - 1);
     for (NSUInteger i = 0; i < children.count; i++) {
@@ -593,20 +637,23 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
           (grow > 0 ? MAX(0, axis - fixed) * [grows[i] doubleValue] / grow : 0);
       NSSize natural = pcc_doc_measure(c, box.size.width);
       BOOL center = [(c.style[@"align-self"] ?: n.style[@"align-items"]) isEqual:@"center"];
+      offset += [c.style[start] isEqual:@"auto"] ? margin :
+                pcc_doc_length(c.style[start], box.size.width, c.fontSize, 0);
+      CGFloat before = pcc_doc_length(c.style[near], box.size.width, c.fontSize, 0);
+      CGFloat after = pcc_doc_length(c.style[far], box.size.width, c.fontSize, 0);
       CGFloat cross = column ? box.size.width : box.size.height;
+      CGFloat available = MAX(0, cross - before - after);
       CGFloat cs = pcc_doc_length(
           c.style[column ? @"width" : @"height"], cross, c.fontSize,
-          center ? (column ? natural.width : natural.height) : cross);
+          center ? (column ? natural.width : natural.height) : available);
       cs = MIN(cs, pcc_doc_length(c.style[column ? @"max-width" : @"max-height"],
                                   cross, c.fontSize, CGFLOAT_MAX));
-      NSRect child =
-          column ? NSMakeRect(box.origin.x + (center ? (cross - cs) / 2 : 0),
-                              box.origin.y + offset, cs, size)
-                 : NSMakeRect(box.origin.x + offset,
-                              box.origin.y + (center ? (cross - cs) / 2 : 0),
-                              size, cs);
+      CGFloat shift = before + (center ? (available - cs) / 2 : 0);
+      NSRect child = column ? NSMakeRect(box.origin.x + shift, box.origin.y + offset, cs, size)
+                            : NSMakeRect(box.origin.x + offset, box.origin.y + shift, size, cs);
       pcc_doc_layout(c, child);
-      offset += size + gap;
+      offset += size + gap + ([c.style[end] isEqual:@"auto"] ? margin :
+                               pcc_doc_length(c.style[end], box.size.width, c.fontSize, 0));
     }
     return;
   }
@@ -764,7 +811,7 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
       continue;
     }
     style[name] = value;
-    if ([name isEqual:@"padding"] || [name isEqual:@"margin"]) {
+    if ([name isEqual:@"padding"] || [name isEqual:@"margin"] || [name isEqual:@"inset"]) {
       NSArray *v = pcc_doc_words(value);
       if (v.count && v.count <= 4) {
         NSArray *sides = @[ @"top", @"right", @"bottom", @"left" ];
@@ -773,8 +820,8 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
                                  : v.count > 1 ? 1
                                                : 0};
         for (int j = 0; j < 4; j++)
-          style[[NSString stringWithFormat:@"%@-%@", name, sides[j]]] =
-              v[indices[j]];
+          style[[name isEqual:@"inset"] ? sides[j] :
+                 [NSString stringWithFormat:@"%@-%@", name, sides[j]]] = v[indices[j]];
       }
     }
     if ([name isEqual:@"border"]) {
@@ -813,6 +860,7 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
       [boxes addObject:c];
   }
   n.children = boxes;
+  for (PCCDocumentNode *child in boxes) child.container = n;
 }
 // Serialize geometric elements only. Local use references expand to the
 // matching symbol without passing URLs or arbitrary markup to the decoder.
@@ -894,6 +942,66 @@ static NSData *pcc_doc_hex(NSString *hex) {
   }
   return data;
 }
+// Split shadow layers outside CSS color functions. The first layer is
+// closest to the viewer. Outer shadows never cover the box interior.
+static void pcc_doc_outer_shadows(PCCDocumentNode *node, NSBezierPath *shape, CGFloat radius) {
+  NSString *source = node.style[@"box-shadow"];
+  if (!source.length || [source isEqual:@"none"] || node.opacity <= 0) return;
+  NSMutableArray<NSString *> *layers = [NSMutableArray array];
+  NSInteger level = 0;
+  NSUInteger start = 0;
+  for (NSUInteger i = 0; i <= source.length; i++) {
+    unichar c = i == source.length ? ',' : [source characterAtIndex:i];
+    if (c == '(') level++;
+    if (c == ')') level--;
+    if (c == ',' && !level) {
+      [layers addObject:[source substringWithRange:NSMakeRange(start, i - start)]];
+      start = i + 1;
+    }
+  }
+  for (NSString *layer in layers.reverseObjectEnumerator) {
+    CGFloat lengths[4] = {0};
+    NSUInteger count = 0;
+    NSString *color = nil;
+    BOOL valid = YES;
+    for (NSString *token in pcc_doc_words(layer)) {
+      CGFloat size = pcc_doc_length(token, 0, node.fontSize, NAN);
+      if (isfinite(size) && count < 4) lengths[count++] = size;
+      else if (!color && ![token isEqual:@"inset"] && isnan(size)) color = token;
+      else { valid = NO; break; }
+    }
+    if (!valid || count < 2 || lengths[2] < 0) continue;
+    CGFloat blur = lengths[2], spread = lengths[3];
+    NSColor *ink = pcc_doc_color(color ?: node.style[@"color"] ?: @"black");
+    if (!ink.alphaComponent) continue;
+    NSRect outer = NSOffsetRect(NSInsetRect(node.frame, -spread, -spread), lengths[0], lengths[1]);
+    if (NSIsEmptyRect(outer)) continue;
+    ink = [ink colorWithAlphaComponent:ink.alphaComponent * node.opacity];
+    [NSGraphicsContext saveGraphicsState];
+    NSRect bounds = NSInsetRect(NSUnionRect(node.frame, outer), -2 * blur - 1, -2 * blur - 1);
+    NSBezierPath *outside = [NSBezierPath bezierPathWithRect:bounds];
+    outside.windingRule = NSEvenOddWindingRule;
+    [outside appendBezierPath:shape];
+    [outside addClip];
+    if (blur > 0) {
+      // Translate the source beyond the clip. Only its shadow reaches the
+      // canvas. A horizontal offset works for both flipped and normal views.
+      CGFloat shift = bounds.size.width + 1;
+      NSShadow *shadow = [NSShadow new];
+      shadow.shadowColor = ink;
+      shadow.shadowOffset = NSMakeSize(-shift, 0);
+      shadow.shadowBlurRadius = blur / 2;
+      [shadow set];
+      outer.origin.x += shift;
+      [NSColor.blackColor setFill];
+    } else {
+      [ink setFill];
+    }
+    CGFloat corner = radius > 0 ? MAX(0, radius + spread) : 0;
+    [[NSBezierPath bezierPathWithRoundedRect:outer xRadius:corner yRadius:corner] fill];
+    [NSGraphicsContext restoreGraphicsState];
+  }
+}
 static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   if (n.hidden || pcc_doc_fully_clipped(n) || NSIsEmptyRect(n.frame))
     return;
@@ -903,6 +1011,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:n.frame
                                                         xRadius:radius
                                                         yRadius:radius];
+  pcc_doc_outer_shadows(n, shape, radius);
   NSColor *background =
       pcc_doc_color(n.style[@"background-color"] ?: n.style[@"background"]);
   [[background colorWithAlphaComponent:background.alphaComponent * n.opacity]
