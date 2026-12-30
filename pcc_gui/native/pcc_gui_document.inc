@@ -206,6 +206,9 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSMutableDictionary *style;
 @property NSMutableArray<PCCDocumentNode *> *children;
 @property NSRect frame;
+@property BOOL hasLayout, measured;
+@property CGFloat measuredWidth;
+@property NSSize measuredSize;
 @property BOOL hidden, hasEditor;
 @property NSImage *vector;
 @property CGFloat fontSize, lineHeight, opacity;
@@ -393,6 +396,10 @@ static CGFloat pcc_doc_gap(PCCDocumentNode *n, BOOL row, CGFloat basis) {
 static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
   if (n.hidden)
     return NSZeroSize;
+  // A committed tree owns its text, stylesheet and inherited font metrics.
+  // Intrinsic sizing is independent of the frame assigned by the parent.
+  if (n.measured && n.measuredWidth == width)
+    return n.measuredSize;
   CGFloat pl = pcc_doc_edge(n, @"padding", @"left", width),
           pr = pcc_doc_edge(n, @"padding", @"right", width),
           pt = pcc_doc_edge(n, @"padding", @"top", width),
@@ -439,7 +446,10 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
                                : pcc_doc_length(height, 0, n.fontSize, h + pt + pb);
   h = MAX(h, pcc_doc_length(n.style[@"min-height"], 0, n.fontSize, 0));
   h = MIN(h, pcc_doc_length(n.style[@"max-height"], 0, n.fontSize, CGFLOAT_MAX));
-  return NSMakeSize(MAX(0, w), MAX(0, h));
+  n.measuredSize = NSMakeSize(MAX(0, w), MAX(0, h));
+  n.measuredWidth = width;
+  n.measured = YES;
+  return n.measuredSize;
 }
 static NSRect pcc_doc_inner(PCCDocumentNode *n) {
   CGFloat pl = pcc_doc_edge(n, @"padding", @"left", n.frame.size.width),
@@ -481,6 +491,12 @@ static NSArray<NSNumber *> *pcc_doc_grid_lines(NSString *definition, CGFloat siz
   return lines;
 }
 static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
+  // Layout, drawing and synchronous box queries share the same immutable
+  // tree. A resize changes the frame. A document commit replaces every node.
+  if (n.hasLayout && NSEqualPoints(n.frame.origin, frame.origin) &&
+      NSEqualSizes(n.frame.size, frame.size))
+    return;
+  n.hasLayout = YES;
   n.frame = frame;
   if (n.hidden || pcc_doc_textbox(n) || [n.source[@"tag"] isEqual:@"img"] ||
       [n.source[@"tag"] isEqual:@"svg"])

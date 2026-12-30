@@ -65,6 +65,19 @@ int main(void) {
     assert(pcc_gui_document_node_count(window) == 4);
     NSWindow *native = (__bridge NSWindow *)window;
     NSView *view = native.contentView.subviews.lastObject;
+    // Repeated measurements share a frame. Width and height changes must
+    // invalidate the old layout even before the next draw.
+    for (int i = 0; i < 2; ++i) {
+      [view setFrameSize:NSMakeSize(440, 310)];
+      PCCDocumentBox measured;
+      assert(pcc_gui_document_measure(window, 2, &measured) == 0);
+      assert(measured.width == 420 && measured.height == 20);
+      assert(pcc_gui_document_rect(window, 3, box) == 0);
+      assert(box[2] == 420 && box[3] == 262);
+      [view setFrameSize:NSMakeSize(300, 200)];
+      assert(pcc_gui_document_rect(window, 3, box) == 0);
+      assert(box[2] == 280 && box[3] == 152);
+    }
     assert(pcc_gui_document_enable_button(window, 1) != 0);
     assert(pcc_gui_document_enable_button(window, 2) == 0);
     NSPoint point = [view convertPoint:NSMakePoint(12, 12) toView:nil];
@@ -163,6 +176,13 @@ int main(void) {
     assert(pcc_gui_document_present(window, data.bytes, data.length) == 0);
     assert(pcc_gui_document_rect(window, 1, box) == 0);
     assert(box[2] == 90 && box[3] > 36 && fmod(box[3], 18) == 0);
+    double wrapped = box[3];
+    [view setFrameSize:NSMakeSize(48, 200)];
+    assert(pcc_gui_document_rect(window, 1, box) == 0);
+    assert(box[2] == 48 && box[3] > wrapped);
+    [view setFrameSize:NSMakeSize(300, 200)];
+    assert(pcc_gui_document_rect(window, 1, box) == 0);
+    assert(box[2] == 90 && box[3] == wrapped);
     pcc_gui_metal_window_close(window);
     assert(pcc_gui_metal_window_is_closed(window) == 1);
     assert(pcc_gui_document_node_count(window) == -1);
