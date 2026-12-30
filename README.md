@@ -20,6 +20,19 @@ AppKit bridge and window host, bundles resources and signs the result. The
 application specifies its title, controls and renderer. A CPython child can
 drive this interface using ordinary Python packages.
 
+Set `layout` and `events` to true in the configuration for live input.
+A renderer can synchronously measure its last document before yielding
+the input pipe. For a one-shot AppKit test, add `--once --exercise-events
+STEPS.json --receipt RESULT`. Use `--background-exercise` to leave the
+current application in front. The exercise still creates a real window.
+
+A `wait` step checks the painted text and optionally an ancestor attribute
+and value. A `wait-element` step checks for an attribute and value on a
+visible box, including a disabled control. Neither step dispatches a click.
+The events receipt records the first input handoff, its frame generation
+and the time each step completed, in seconds from renderer launch. See
+[the window exercise](tests/test_document_events.py) for a complete example.
+
 Linux business logic can exercise the same renderer protocol without a window.
 A native Linux document window still needs a platform provider and real
 display/input qualification. The `pcc_gui` Python package itself uses PCC
@@ -151,12 +164,12 @@ uv run examples/mac_diff_app/build.sh
 Set `PCC1=/absolute/path/to/candidate/pcc1` only to test an isolated compiler
 candidate. The Metal bridge is maintained under `pcc_gui/native/` and
 compiled with the Xcode toolchain; this GUI build is not a no-clang or zero-libc claim.
-The standalone [Harness repository](https://github.com/jiamo/harness) lives at
+The standalone [Harness repository](https://github.com/allstoalls/harness) lives at
 `../harness` and owns its application code, generated baseline and migration
 status. Set `PCC_HARNESS_ROOT` for another checkout location. Harness-specific
 integration modules skip when the default adjacent checkout is absent; an
-explicit invalid override fails. Its historical Python port and current
-read-only translated preview have separate, incomplete acceptance boundaries.
+explicit invalid override fails. The handwritten agent, welcome renderer
+and interactive workspace have separate entry points and test coverage.
 
 ## Tests
 
