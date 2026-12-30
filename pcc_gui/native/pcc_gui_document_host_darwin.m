@@ -264,6 +264,9 @@ int main(int argc, const char **argv) {
       fprintf(stderr, "%s\n", error.description.UTF8String);
     }
     BOOL presented = NO, captured = NO, awaitingFrame = NO;
+    BOOL rendererFailed = NO;
+    NSString *documentStatus = NSBundle.mainBundle.infoDictionary[@"PCCDocumentStatus"];
+    if (!documentStatus && clicks) documentStatus = PCC_DOCUMENT_DEFAULT_STATUS;
     uint32_t generation = 0;
     NSUInteger exercised = 0;
     NSDate *start = [NSDate date];
@@ -326,9 +329,9 @@ int main(int argc, const char **argv) {
                   if ([buttons containsObject:node[@"attributes"][@"id"] ?: @""])
                     pcc_gui_document_enable_button(handle, [node[@"index"] longLongValue]);
                 }
-                NSString *status = NSBundle.mainBundle.infoDictionary[@"PCCDocumentStatus"] ?: PCC_DOCUMENT_DEFAULT_STATUS;
-                pcc_gui_document_status(handle, status.UTF8String);
               }
+              if (documentStatus)
+                pcc_gui_document_status(handle, documentStatus.UTF8String);
               NSString *title = data[@"title"];
               if (title.length)
                 window.title =
@@ -392,6 +395,7 @@ int main(int argc, const char **argv) {
             @"height" : @(window.contentView.bounds.size.height),
             @"interactive_application" : @NO,
             @"frame_number" : @(generation),
+              @"document_status" : documentStatus ?: @"",
             @"elapsed_seconds" : @(NSProcessInfo.processInfo.systemUptime - launchedAt),
             @"native_timing" : @{
               @"main_to_window_shown_seconds" : @(windowShownAt - enteredAt),
@@ -515,7 +519,14 @@ int main(int argc, const char **argv) {
       if (clicks && once && presented && (drained || -start.timeIntervalSinceNow > 200) && exercised > generation-1) {
         presented = NO; break;
       }
-      if (layout && once && presented && drained) break;
+      if (layout && presented && drained && launched && !task.running) {
+        if (!rendererFailed && task.terminationStatus != 0) {
+          rendererFailed = YES;
+          pcc_gui_document_status(handle, "Renderer stopped. Showing the last frame.");
+          fprintf(stderr, "Document renderer exited with status %d.\n", task.terminationStatus);
+        }
+        if (once) break;
+      }
       if (!presented && drained && -start.timeIntervalSinceNow > 2) {
         [spinner stopAnimation:nil];
         loading.stringValue = @"Renderer stopped before a document was ready. "
@@ -540,6 +551,6 @@ int main(int argc, const char **argv) {
     }
     pcc_gui_metal_window_close(handle);
     NSApp.delegate = nil;
-    return presented && (!exercise.count || (generation == exercise.count + 1 && !awaitingFrame)) ? 0 : 1;
+    return presented && !rendererFailed && (!exercise.count || (generation == exercise.count + 1 && !awaitingFrame)) ? 0 : 1;
   }
 }

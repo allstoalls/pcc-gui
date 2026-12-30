@@ -108,6 +108,7 @@ def test_live_layout_round_trip_and_stale_generation(tmp_path):
     resources.mkdir()
     config = tmp_path / "app.json"
     config.write_text(json.dumps(dict(name="Document", executable="Document", layout=True,
+                                      status="Layout inspection",
                                       identifier="org.example.measured-document")))
     app = tmp_path / "Document.app"
     renderer = resources / "translated-renderer"
@@ -129,6 +130,7 @@ def render(gen, width):
     print(json.dumps([v/64 for v in numbers]),file=sys.stderr,flush=True)
 render(1,'75%')
 render(2,'211.125px')
+if os.environ.get('LATE_FAILURE'):sys.exit(7)
 if os.environ.get('BAD_FRAME'):print('T2_BROWSER_BOX 1 1',flush=True)
 """)
     renderer.chmod(0o755)
@@ -142,7 +144,12 @@ if os.environ.get('BAD_FRAME'):print('T2_BROWSER_BOX 1 1',flush=True)
     assert first[:-1] == [0, 0, 450, 48, 8, 4, 8, 8, 432, 34, 448, 46, 12]
     assert second[:-1] == [0, 0, 211.125, 48, 8, 4, 8, 8, 193.125, 34, 209.125, 46, 12]
     assert first[-1] == second[-1] > 0
+    for item in (receipt, tmp_path / 'receipt.json.2'):
+        assert json.loads(item.read_bytes())['document_status'] == 'Layout inspection'
     import os
+    late = subprocess.run(command, env=dict(os.environ, LATE_FAILURE='1'), timeout=20, capture_output=True)
+    assert late.returncode == 1
+    assert b'renderer exited with status 7' in late.stderr
     failed = subprocess.run(command, env=dict(os.environ, BAD_FRAME='1'), timeout=20, capture_output=True)
     assert failed.returncode == 1
     assert b'stale document measurement' in failed.stderr
