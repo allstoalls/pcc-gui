@@ -87,6 +87,24 @@ static BOOL replyBox(void *handle, NSFileHandle *channel, NSData *line, uint32_t
   }
   return [channel writeData:[NSData dataWithBytes:record length:sizeof(record)] error:nil];
 }
+static BOOL replyScroll(void *handle, NSFileHandle *channel, NSData *line, uint32_t generation) {
+  NSString *query = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
+  NSScanner *scan = [NSScanner scannerWithString:query];
+  NSInteger frame, node, axes;
+  double x, y, values[4];
+  if (![scan scanString:@"T2_BROWSER_SCROLL " intoString:nil] ||
+      ![scan scanInteger:&frame] || ![scan scanInteger:&node] || ![scan scanInteger:&axes] ||
+      ![scan scanDouble:&x] || ![scan scanDouble:&y] || !scan.isAtEnd ||
+      frame != generation || node < 0 || axes < 0 || axes > 3 ||
+      pcc_gui_document_scroll(handle, node, (uint32_t)axes, x, y, values)) return NO;
+  uint32_t record[6] = {CFSwapInt32HostToLittle(generation), CFSwapInt32HostToLittle((uint32_t)node)};
+  for (NSUInteger i = 0; i < 4; ++i) {
+    double n = values[i] * 64;
+    if (!isfinite(n) || n < 0 || n > INT32_MAX) return NO;
+    record[i+2] = CFSwapInt32HostToLittle((uint32_t)llround(n));
+  }
+  return [channel writeData:[NSData dataWithBytes:record length:sizeof(record)] error:nil];
+}
 static BOOL replyTextBox(void *handle, NSFileHandle *channel, NSData *line, uint32_t generation) {
   NSString *query = [[NSString alloc] initWithData:line encoding:NSUTF8StringEncoding];
   NSScanner *scan = [NSScanner scannerWithString:query];
@@ -401,6 +419,13 @@ int main(int argc, const char **argv) {
               if (presented) pcc_gui_document_status(handle, "The view could not be updated.");
               if (once) { presented = NO; break; }
             }
+        } else if (layout && line.length >= 18 && memcmp(line.bytes, "T2_BROWSER_SCROLL ", 18) == 0) {
+          if (!presented || pump.ready || pump.closed ||
+              !replyScroll(handle, commands.fileHandleForWriting, line, generation)) {
+            fprintf(stderr, "Invalid or stale scroll measurement.\n");
+            rendererFailed = YES;
+            break;
+          }
         } else if (layout && line.length >= 17 && memcmp(line.bytes, "T2_BROWSER_RANGE ", 17) == 0) {
           if (!presented || pump.ready || pump.closed ||
               !replyTextBox(handle, commands.fileHandleForWriting, line, generation)) {

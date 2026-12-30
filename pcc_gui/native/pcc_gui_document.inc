@@ -206,6 +206,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSMutableDictionary *style;
 @property NSMutableArray<PCCDocumentNode *> *children;
 @property NSRect frame;
+@property NSPoint scroll;
 @property BOOL hasLayout, measured;
 @property CGFloat measuredWidth;
 @property NSSize measuredSize;
@@ -465,7 +466,7 @@ static NSRect pcc_doc_inner(PCCDocumentNode *n) {
           pr = pcc_doc_edge(n, @"padding", @"right", n.frame.size.width),
           pt = pcc_doc_edge(n, @"padding", @"top", n.frame.size.width),
           pb = pcc_doc_edge(n, @"padding", @"bottom", n.frame.size.width);
-  return NSMakeRect(n.frame.origin.x + pl, n.frame.origin.y + pt,
+  return NSMakeRect(n.frame.origin.x + pl - n.scroll.x, n.frame.origin.y + pt - n.scroll.y,
                     MAX(0, n.frame.size.width - pl - pr),
                     MAX(0, n.frame.size.height - pt - pb));
 }
@@ -626,6 +627,76 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
     y += top + h + bottom;
   }
 }
+// Overflow contributes to the closest ancestor that clips the axis. Measure
+// in the unscrolled coordinate space, including intrinsic text line breaks.
+static BOOL pcc_doc_clips(PCCDocumentNode *node, BOOL horizontal) {
+  NSString *value = node.style[horizontal ? @"overflow-x" : @"overflow-y"];
+  NSString *other = node.style[horizontal ? @"overflow-y" : @"overflow-x"];
+  if (!value || [value isEqual:@"visible"])
+    return other && ![other isEqual:@"visible"] && ![other isEqual:@"clip"];
+  return [@[@"scroll", @"auto", @"hidden", @"clip", @"overlay"] containsObject:value];
+}
+static NSSize pcc_doc_scroll_area(PCCDocumentNode *node) {
+  NSRect frame = node.frame;
+  CGFloat border = pcc_doc_length(node.style[@"border-width"], frame.size.width, node.fontSize, 0);
+  CGFloat width = MAX(0, frame.size.width - 2 * border);
+  CGFloat height = MAX(0, frame.size.height - 2 * border);
+  CGFloat lastX = 0, lastY = 0;
+  if (pcc_doc_textbox(node)) {
+    NSRect inner = pcc_doc_inner(node);
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
+    pcc_doc_runs(node, text);
+    NSArray<NSValue *> *lines = pcc_doc_lines(node, text, inner.size.width);
+    CGFloat natural = 0;
+    for (NSValue *part in lines)
+      natural = MAX(natural, [text attributedSubstringFromRange:part.rangeValue].size.width);
+    lastX = NSMinX(inner) + natural;
+    lastY = NSMinY(inner) + node.lineHeight * lines.count;
+  } else {
+    for (PCCDocumentNode *child in node.children) {
+      if (child.hidden || !child.hasLayout || pcc_doc_fully_clipped(child) ||
+          [child.style[@"position"] isEqual:@"fixed"]) continue;
+      NSRect r = child.frame;
+      lastX = MAX(lastX, NSMaxX(r));
+      lastY = MAX(lastY, NSMaxY(r));
+      BOOL x = !pcc_doc_clips(child, YES), y = !pcc_doc_clips(child, NO);
+      if ((x || y) && child.children.count) {
+        NSSize area = pcc_doc_scroll_area(child);
+        if (x) lastX = MAX(lastX, NSMinX(r) + area.width);
+        if (y) lastY = MAX(lastY, NSMinY(r) + area.height);
+      }
+    }
+  }
+  if (lastX != 0)
+    width = MAX(width, lastX + node.scroll.x - NSMinX(frame) +
+                pcc_doc_edge(node, @"padding", @"right", frame.size.width) - border);
+  if (lastY != 0)
+    height = MAX(height, lastY + node.scroll.y - NSMinY(frame) +
+                 pcc_doc_edge(node, @"padding", @"bottom", frame.size.width) - border);
+  return NSMakeSize(width, height);
+}
+static BOOL pcc_doc_scroll(PCCDocumentNode *node, NSPoint requested, double *result) {
+  if (node.hidden || !node.hasLayout || [node.style[@"display"] isEqual:@"contents"]) {
+    if (result) for (NSUInteger i = 0; i < 4; ++i) result[i] = 0;
+    return NO;
+  }
+  NSSize area = pcc_doc_scroll_area(node);
+  CGFloat border = pcc_doc_length(node.style[@"border-width"], node.frame.size.width, node.fontSize, 0);
+  NSPoint next = NSZeroPoint;
+  if (pcc_doc_clips(node, YES) && ![node.style[@"overflow-x"] isEqual:@"clip"])
+    next.x = MAX(0, MIN(requested.x, area.width - node.frame.size.width + 2 * border));
+  if (pcc_doc_clips(node, NO) && ![node.style[@"overflow-y"] isEqual:@"clip"])
+    next.y = MAX(0, MIN(requested.y, area.height - node.frame.size.height + 2 * border));
+  if (result) {
+    result[0] = area.width; result[1] = area.height;
+    result[2] = next.x; result[3] = next.y;
+  }
+  if (NSEqualPoints(next, node.scroll)) return NO;
+  node.scroll = next;
+  node.hasLayout = NO;
+  pcc_doc_layout(node, node.frame);
+  return YES;
+}
 static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
                            NSUInteger depth) {
   if (depth > 128) {
@@ -668,6 +739,14 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
              *value = pcc_doc_resolve(row[@"value"], style, 0);
     if ([name hasPrefix:@"--"])
       continue;
+    if ([name isEqual:@"overflow"]) {
+      NSArray<NSString *> *axes = pcc_doc_words(value);
+      if (axes.count == 1 || axes.count == 2) {
+        style[@"overflow-x"] = axes.firstObject;
+        style[@"overflow-y"] = axes.lastObject;
+      }
+      continue;
+    }
     if ([name isEqual:@"place-items"]) {
       NSArray<NSString *> *axes = pcc_doc_words(value);
       if ([value isEqual:@"inherit"]) {
@@ -842,6 +921,8 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
     line.lineWidth = border;
     [line stroke];
   }
+  if (pcc_doc_clips(n, YES) || pcc_doc_clips(n, NO))
+    [shape addClip];
   if ([n.source[@"tag"] isEqual:@"svg"]) {
     [n.vector drawInRect:n.frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
                fraction:n.opacity respectFlipped:YES hints:nil];
@@ -1184,6 +1265,12 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     NSWindow *window = (__bridge NSWindow *)handle;
     PCCDocumentView *previous = objc_getAssociatedObject(window, &pcc_doc_key);
     pcc_doc_layout(nodes[0], window.contentView.bounds);
+    for (NSUInteger i = 0; i < MIN(nodes.count, previous.nodes.count); ++i) {
+      PCCDocumentNode *old = previous.nodes[i], *node = nodes[i];
+      if (NSEqualPoints(old.scroll, NSZeroPoint) || ![old.source[@"tag"] isEqual:node.source[@"tag"]] ||
+          ![(old.source[@"attributes"][@"id"] ?: @"") isEqual:node.source[@"attributes"][@"id"] ?: @""]) continue;
+      pcc_doc_scroll(node, old.scroll, NULL);
+    }
     pcc_doc_vectors(nodes);
     if (index < -1 || index >= (int64_t)nodes.count) return 3;
     if (index >= 0) {
@@ -1325,6 +1412,22 @@ int32_t pcc_gui_document_rect(void *handle, int64_t index, double *xywh) {
   xywh[1] = r.origin.y;
   xywh[2] = r.size.width;
   xywh[3] = r.size.height;
+  return 0;
+}
+int32_t pcc_gui_document_scroll(void *handle, int64_t index, uint32_t axes,
+                                double x, double y, double *result) {
+  if (!pcc_doc_known(handle) || !result || axes > 3 || !isfinite(x) || !isfinite(y)) return 2;
+  PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
+  if (!view || index < 0 || index >= (int64_t)view.nodes.count) return 3;
+  pcc_doc_layout(view.nodes[0], view.bounds);
+  PCCDocumentNode *node = view.nodes[index];
+  NSPoint requested = node.scroll;
+  if (axes & 1) requested.x = x;
+  if (axes & 2) requested.y = y;
+  if (pcc_doc_scroll(node, requested, result)) {
+    [view positionPassword];
+    [view setNeedsDisplay:YES];
+  }
   return 0;
 }
 int32_t pcc_gui_document_text_rect(void *handle, int64_t index, uint32_t start, uint32_t end,

@@ -29,6 +29,10 @@ int64_t pcc_gui_document_take_event(void *window, uint32_t *kind, uint8_t *bytes
                                     uint32_t capacity, uint32_t *length);
 int32_t pcc_gui_document_status(void *window, const char *message);
 int32_t pcc_gui_document_rect(void *window, int64_t node, double *xywh);
+/* Axis mask 1 sets x, 2 sets y and 0 only reads. Return the current
+ * scroll width, height and clamped x and y offsets in CSS pixels. */
+int32_t pcc_gui_document_scroll(void *window, int64_t node, uint32_t axes,
+                                double x, double y, double *result);
 /* UTF-16 offsets in one Text node, using the painted Core Text runs. */
 int32_t pcc_gui_document_text_rect(void *window, int64_t node, uint32_t start,
                                    uint32_t end, double *xywh);

@@ -24,8 +24,7 @@
   if (node.hidden || pcc_doc_fully_clipped(node) || node.source[@"attributes"][@"hidden"] ||
       [node.style[@"pointer-events"] isEqual:@"none"]) return -1;
   BOOL inside = NSPointInRect(point, node.frame);
-  if (!inside && ([node.style[@"overflow"] isEqual:@"hidden"] ||
-                  [node.style[@"overflow"] isEqual:@"clip"])) return -1;
+  if (!inside && (pcc_doc_clips(node, YES) || pcc_doc_clips(node, NO))) return -1;
   for (PCCDocumentNode *child in node.children.reverseObjectEnumerator) {
     NSInteger hit = [self hitAction:child point:point];
     if (hit >= 0) return hit;

@@ -183,6 +183,14 @@ reply echoes the four unsigned words and adds signed x, y, width and height
 in units of 1/64 CSS pixel. An empty span measures the caret. The provider
 uses the same runs, line breaks and alignment as painting, including wraps.
 
+`T2_BROWSER_SCROLL 3 42 2 0 195` updates a scrollport on the same frame.
+The axis mask is 1 for x, 2 for y, 3 for both or 0 to read only. The reply
+contains two little-endian words for generation and node followed by four
+words for width, height, left and top in 1/64 CSS pixels. The native view
+clips overflow and places descendant boxes at the clamped offsets. Mark a
+package with `scroll` when it requires these queries from a reused host.
+The current contract covers instant scrolling with positive offsets.
+
 `tests/test_document_events.py` exercises an AppKit window, its first responder,
 a text commit, deletion, Return, a second click and a visible result. For a
 one-shot test, pass `--once --exercise-events FILE` with an array such as

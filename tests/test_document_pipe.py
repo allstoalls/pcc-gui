@@ -154,3 +154,51 @@ if os.environ.get('BAD_FRAME'):print('T2_BROWSER_BOX 1 1',flush=True)
     failed = subprocess.run(command, env=dict(os.environ, BAD_FRAME='1'), timeout=20, capture_output=True)
     assert failed.returncode == 1
     assert b'stale document measurement' in failed.stderr
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin", reason="AppKit document host")
+def test_scroll_extent_clamping_and_restoration(tmp_path):
+    resources = tmp_path / "resources"
+    resources.mkdir()
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps(dict(name='Document', executable='Document', layout=True,
+                                      scroll=True, identifier='org.example.document-scroll')))
+    renderer = resources / 'translated-renderer'
+    renderer.write_text(f'#!{sys.executable}\n' + r"""
+import json, sys, struct
+def node(index, parent, children, **css):
+    return dict(index=index, parent=parent, name='div' if index else '#document', tag='div' if index else '',
+                text='', attributes={}, children=children, styles=[
+                   dict(name=k,value=v,important=False,classes=0,ids=0,types=1) for k,v in css.items()])
+def present(height):
+    nodes=[node(0,-1,[1]), node(1,0,[2],width='120px',height='40px',overflow='auto'),
+           node(2,1,[],width='250px',height=height)]
+    print('T2_BROWSER_FRAME '+json.dumps(dict(schema='t2-browser-presentation-v1',width=600,height=400,nodes=nodes)))
+def scroll(g,axis=0,x=0,y=0):
+    print('T2_BROWSER_SCROLL',g,1,axis,x,y,flush=True)
+    frame,node,*values=struct.unpack('<6I',sys.stdin.buffer.read(24))
+    assert (frame,node)==(g,1)
+    return [v/64 for v in values]
+present('190px')
+assert scroll(1)==[250,190,0,0]
+assert scroll(1,2,0,99)==[250,190,0,99]
+assert scroll(1,1,9000,0)==[250,190,130,99]
+assert scroll(1,2,0,300)==[250,190,130,150]
+assert scroll(1,3,111,114)==[250,190,111,114]
+assert scroll(1,2,0,0)==[250,190,111,0]
+assert scroll(1,3,200,20)==[250,190,130,20]
+print('T2_BROWSER_BOX 1 2',flush=True)
+assert struct.unpack('<II14i',sys.stdin.buffer.read(64))[2:4]==(-130*64,-20*64)
+present('16px')
+assert scroll(2)==[250,40,130,0]
+assert scroll(2,1,-25,0)==[250,40,0,0]
+""")
+    renderer.chmod(0o755)
+    app = tmp_path / 'Document.app'
+    subprocess.run([sys.executable, ROOT / 'tools/package_document_app.py', '--resources',
+                    resources, '--config', config, '--out', app], check=True, timeout=60)
+    receipt = tmp_path / 'receipt'
+    result = subprocess.run([app/'Contents/MacOS/Document', '--once', '--receipt', receipt],
+                            timeout=20, capture_output=True)
+    assert result.returncode == 0, (result.stderr, (tmp_path/'receipt.stderr').read_bytes())

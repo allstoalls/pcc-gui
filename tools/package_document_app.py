@@ -22,6 +22,8 @@ def package_darwin(resources, config, output, reuse):
             info = plistlib.loads((reuse / 'Contents/Info.plist').read_bytes())
             if config.get('layout') and not info.get('PCCDocumentLayoutCapable'):
                 raise ValueError('A layout session needs a host with live box readback')
+            if config.get('scroll') and not info.get('PCCDocumentScroll'):
+                raise ValueError('This renderer needs a host with scroll readback')
             if config.get('events') and not info.get('PCCDocumentTextRanges'):
                 raise ValueError('Live editing needs a host with text range measurement')
             if config.get('events') and not info.get('PCCDocumentEventsCapable'):
@@ -53,6 +55,7 @@ def package_darwin(resources, config, output, reuse):
                     NSHighResolutionCapable=True, NSRequiresAquaSystemAppearance=True,
                     PCCDocumentLayoutCapable=layout_capable,
                     PCCDocumentLayout=bool(config.get('layout')),
+                    PCCDocumentScroll=not reuse or info.get('PCCDocumentScroll', False),
                     PCCDocumentTextRanges=not reuse or info.get('PCCDocumentTextRanges', False),
                     PCCDocumentEventsCapable=events_capable,
                     PCCDocumentEvents=bool(config.get('events')),
