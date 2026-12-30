@@ -1,7 +1,7 @@
 #ifndef PCC_GUI_DOCUMENT_H
 #define PCC_GUI_DOCUMENT_H
 #include <stdint.h>
-/* Immutable t2-browser-presentation-v1 data, principal boxes, read-only host.
+/* Immutable t2-browser-presentation-v1 data, principal boxes, opt-in input.
  * Main thread only. Failed validation retains the previous document. */
 int32_t pcc_gui_document_present(void *window, const uint8_t *json,
                                  uint64_t size);
@@ -17,6 +17,16 @@ int64_t pcc_gui_document_take_password_edit(void *window, uint8_t *bytes,
  * A newly presented view has no enabled buttons and no pending click. */
 int32_t pcc_gui_document_enable_button(void *window, int64_t node);
 int64_t pcc_gui_document_take_click(void *window);
+/* Live document events. Activation and committed UTF-16 text are addressed
+ * to DOM indexes. Bind focus after each renderer acknowledgement. */
+enum {
+  PCCDocumentTick = 0, PCCDocumentActivate = 1, PCCDocumentInsert = 2,
+  PCCDocumentBackspace = 3, PCCDocumentEnter = 4, PCCDocumentLineBreak = 5,
+  PCCDocumentClose = 6, PCCDocumentFocus = 7, PCCDocumentBlur = 8
+};
+int32_t pcc_gui_document_bind_events(void *window, int64_t focus);
+int64_t pcc_gui_document_take_event(void *window, uint32_t *kind, uint8_t *bytes,
+                                    uint32_t capacity, uint32_t *length);
 int32_t pcc_gui_document_status(void *window, const char *message);
 int32_t pcc_gui_document_rect(void *window, int64_t node, double *xywh);
 /* The current principal box in CSS pixels. The renderer and geometry

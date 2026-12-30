@@ -22,6 +22,8 @@ def package_darwin(resources, config, output, reuse):
             info = plistlib.loads((reuse / 'Contents/Info.plist').read_bytes())
             if config.get('layout') and not info.get('PCCDocumentLayoutCapable'):
                 raise ValueError('A layout session needs a host with live box readback')
+            if config.get('events') and not info.get('PCCDocumentEventsCapable'):
+                raise ValueError('Document input needs a host with live events')
             if info.get('PCCDocumentProtocol') != 2:
                 # Earlier v2 hosts recorded their input protocol in this resource.
                 receipt = reuse / 'Contents/Resources/direct-preview.json'
@@ -38,6 +40,9 @@ def package_darwin(resources, config, output, reuse):
                             str(native/'pcc_gui_document_host_darwin.m'),
                             str(native/'pcc_gui_metal_render_bridge.m'),*frameworks,'-o',str(target)],check=True)
         layout_capable = not reuse or info.get('PCCDocumentLayoutCapable', False)
+        events_capable = not reuse or info.get('PCCDocumentEventsCapable', False)
+        if config.get('events') and not config.get('layout'):
+            raise ValueError('Live events require a layout session')
         if config.get('layout') and config.get('buttons'):
             raise ValueError('Layout and legacy button commands require separate channels')
         info = dict(CFBundleName=config['name'], CFBundleDisplayName=config['name'],
@@ -46,6 +51,8 @@ def package_darwin(resources, config, output, reuse):
                     NSHighResolutionCapable=True, NSRequiresAquaSystemAppearance=True,
                     PCCDocumentLayoutCapable=layout_capable,
                     PCCDocumentLayout=bool(config.get('layout')),
+                    PCCDocumentEventsCapable=events_capable,
+                    PCCDocumentEvents=bool(config.get('events')),
                     PCCDocumentProtocol=2, TAGDocumentButtons=config.get('buttons',[]))
         for key, setting in [('password_input','TAGDocumentPasswordInput'),('status','PCCDocumentStatus'),
                              ('opening_label','PCCDocumentOpeningLabel')]:

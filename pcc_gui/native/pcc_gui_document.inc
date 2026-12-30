@@ -265,7 +265,7 @@ static NSString *pcc_doc_svg_aspect(NSData *encoded) {
   return text.length <= 4096;
 }
 @end
-@interface PCCDocumentView : NSView <NSTextFieldDelegate>
+@interface PCCDocumentView : NSView <NSTextFieldDelegate, NSTextInputClient>
 @property NSSecureTextField *password;
 @property NSInteger passwordNode;
 @property BOOL edited;
@@ -275,6 +275,10 @@ static NSString *pcc_doc_svg_aspect(NSData *encoded) {
 @property NSMutableIndexSet *enabledButtons;
 @property NSInteger pressedButton;
 @property NSInteger pendingButton;
+@property NSMutableArray<NSDictionary *> *actions;
+@property NSInteger editable;
+@property NSString *marked;
+@property NSRange markedSelection;
 @property CGFloat sourceWidth, sourceHeight;
 @end
 static NSFont *pcc_doc_font(PCCDocumentNode *n) {
@@ -917,6 +921,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   [NSGraphicsContext restoreGraphicsState];
 }
 @implementation PCCDocumentView
+#include "pcc_gui_document_input.inc"
 - (void)controlTextDidChange:(NSNotification *)notification {
   if (notification.object == self.password) self.edited = YES;
 }
@@ -978,6 +983,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
                                     self.bounds.size.height));
     pcc_doc_draw(root, self.images);
   }
+  if (self.actions && !self.status.length) return;
   NSRect footer = NSMakeRect(0, MAX(0, self.bounds.size.height - 30),
                              self.bounds.size.width, 30);
   [[NSColor colorWithSRGBRed:.12 green:.14 blue:.18 alpha:.94] setFill];
@@ -991,7 +997,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
       }];
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
-  return self.enabledButtons.count > 0 || [super acceptsFirstMouse:event];
+  return self.actions || self.enabledButtons.count > 0 || [super acceptsFirstMouse:event];
 }
 - (NSInteger)buttonAtEvent:(NSEvent *)event {
   NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
@@ -1004,6 +1010,12 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   return -1;
 }
 - (void)mouseDown:(NSEvent *)event {
+  if (self.actions) {
+    self.pressedButton = [self actionAtEvent:event];
+    if (self.pressedButton >= 0)
+      [self.window makeFirstResponder:self];
+    return;
+  }
   if (self.password && NSPointInRect([self convertPoint:event.locationInWindow fromView:nil],
                                      self.nodes[self.passwordNode].frame)) {
     [self.window makeFirstResponder:self.password];
@@ -1021,6 +1033,13 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
 - (void)mouseUp:(NSEvent *)event {
   NSInteger pressed = self.pressedButton;
   self.pressedButton = -1;
+  if (self.actions) {
+    if (pressed >= 0 && [self actionAtEvent:event] == pressed) {
+      if ([self canEdit:pressed]) [self setEditingNode:pressed];
+      [self queueAction:PCCDocumentActivate node:pressed text:@""];
+    }
+    return;
+  }
   if (pressed >= 0 && self.pendingButton < 0 && [self buttonAtEvent:event] == pressed)
     self.pendingButton = pressed;
 }
@@ -1207,6 +1226,50 @@ int64_t pcc_gui_document_take_click(void *handle) {
   NSInteger result = view.pendingButton;
   view.pendingButton = -1;
   return result;
+}
+int32_t pcc_gui_document_bind_events(void *handle, int64_t focus) {
+  if (!pcc_doc_known(handle)) return 2;
+  PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
+  if (!view || view.password || view.enabledButtons.count ||
+      focus < -1 || focus >= (int64_t)view.nodes.count) return 3;
+  if (!view.actions) {
+    view.actions = [NSMutableArray array];
+    view.editable = -1;
+    [view setNeedsDisplay:YES];
+  }
+  [view setEditingNode:[view canEdit:focus] ? focus : -1];
+  if (view.editable >= 0) [view.window makeFirstResponder:view];
+  return 0;
+}
+int64_t pcc_gui_document_take_event(void *handle, uint32_t *kind, uint8_t *bytes,
+                                    uint32_t capacity, uint32_t *length) {
+  if (!pcc_doc_known(handle) || !kind || !bytes || !length) return -1;
+  PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
+  while (view.actions.count) {
+    NSDictionary *row = view.actions.firstObject;
+    NSInteger index = [row[@"index"] integerValue];
+    NSString *text = row[@"text"];
+    if (text.length > capacity / 2) return -1;
+    [view.actions removeObjectAtIndex:0];
+    if (index < 0 || index >= (NSInteger)view.nodes.count) continue;
+    PCCDocumentNode *node = view.nodes[index];
+    // The producer assigns stable indexes for the life of a document.
+    // Recheck the control after any intervening render or focus change.
+    if (![node.source[@"tag"] isEqual:row[@"tag"]] ||
+        ![(node.source[@"attributes"][@"id"] ?: @"") isEqual:row[@"id"]]) continue;
+    uint32_t action = [row[@"kind"] unsignedIntValue];
+    if (action == PCCDocumentActivate ? ![view canActivate:node] :
+        (index != view.editable || ![view canEdit:index])) continue;
+    *kind = action;
+    *length = (uint32_t)(text.length * 2);
+    for (NSUInteger i = 0; i < text.length; ++i) {
+      unichar unit = [text characterAtIndex:i];
+      bytes[2*i] = unit & 255;
+      bytes[2*i+1] = unit >> 8;
+    }
+    return index;
+  }
+  return -1;
 }
 int64_t pcc_gui_document_take_password_edit(void *handle, uint8_t *bytes,
                                             uint32_t capacity, uint32_t *length) {

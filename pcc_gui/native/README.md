@@ -154,12 +154,31 @@ qualification are in `examples/native_fullscreen/README.md`.
 `pcc_gui_document.h` adds an immutable translated-document presentation adapter.
 It accepts `t2-browser-presentation-v1` data: connected DOM rows, source-selected
 CSS declarations with specificity/importance, and bound RGBA image bytes. It
-reuses the canonical native window owner and adds a read-only principal-box view.
+reuses the canonical native window owner and adds a principal-box view.
 The finite layout includes block/inline text, one-column grid, flex rows/columns,
 box edges, colors, inherited variables, rounded borders and static images.
-Unknown source services are not emulated. This is a preview adapter, not full CSS,
-DOM event integration or native PCC1 qualification. A failed payload keeps the
+Unknown source services remain unavailable. A failed payload keeps the
 previous view. All calls require the current main-thread window owner; close
 releases the view and data. The focused native fixture is
-`tests/fixtures/document_presentation.m`. The TAG consumer launches only its
-compiled renderer and presents that renderer's actual snapshot.
+`tests/fixtures/document_presentation.m`.
+
+### Live document input on Darwin
+
+Set both `layout` and `events` in a document package configuration. A renderer
+receives `PCC_DOCUMENT_EVENTS=1` and retains ownership of DOM focus, editing
+and display updates. After its layout queries it prints a line such as
+`T2_BROWSER_READY 3 12` to yield one input turn for frame 3 with focus on
+node 12. Use -1 when no node has focus. Read four little-endian unsigned
+32-bit words for generation, event kind, node and byte length. Only a committed
+insertion carries bytes, at most 4096 UTF-16LE code units. Handle event kinds
+from `pcc_gui_document.h`, including idle ticks and close. Drain layout
+queries before the next input turn. Keep node indexes stable until exit.
+
+`tests/test_document_events.py` exercises an AppKit window, its first responder,
+a text commit, deletion, Return, a second click and a visible result. For a
+one-shot test, pass `--once --exercise-events FILE` with an array such as
+`[{"action":"click","attribute":"role","value":"textbox"},{"action":"insert","text":"draft"}]`.
+Use synthetic text for capture tests. A receipt can include visible document
+data. This path is separate from the secure password field protocol.
+The input client supports committed plain text. Rich text, arbitrary selection
+replacement and live styling of marked text require further integration.

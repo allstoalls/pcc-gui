@@ -10,6 +10,7 @@
 #import <CoreText/CoreText.h>
 #include <signal.h>
 #include <unistd.h>
+#include "pcc_gui_document_events.inc"
 extern void *pcc_gui_metal_window_create(const char *, int64_t, int64_t);
 extern int64_t pcc_gui_metal_window_show(void *);
 extern int64_t pcc_gui_metal_run_loop_pump(void);
@@ -98,6 +99,8 @@ int main(int argc, const char **argv) {
     NSString *passwordID = NSBundle.mainBundle.infoDictionary[@"TAGDocumentPasswordInput"];
     BOOL clicks = [buttons isKindOfClass:NSArray.class] && buttons.count > 0;
     BOOL layout = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentLayout"] boolValue];
+    BOOL events = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentEvents"] boolValue];
+    NSString *actions = nil;
     BOOL once = NO;
     int64_t requestedWidth = 600, requestedHeight = 700;
     for (int i = 1; i < argc; i++) {
@@ -119,10 +122,25 @@ int main(int argc, const char **argv) {
         [exercise addObject:@"@test-password"];
       else if (strcmp(argv[i], "--layout") == 0)
         layout = YES;
+      else if (strcmp(argv[i], "--events") == 0)
+        events = YES;
+      else if (strcmp(argv[i], "--exercise-events") == 0 && i + 1 < argc)
+        actions = [NSString stringWithUTF8String:argv[++i]];
       else if (strcmp(argv[i], "--once") == 0)
         once = YES;
     }
     if (layout && (clicks || snapshot)) return 2;
+    if ((events && !layout) || (actions && (!events || !once))) return 2;
+    PCCDocumentEventPump *pump = events ? [PCCDocumentEventPump new] : nil;
+    pump.once = once;
+    pump.receipt = receipt;
+    if (actions) {
+      NSData *source = [NSData dataWithContentsOfFile:actions];
+      if (!source || source.length > 1024 * 1024) return 2;
+      NSArray *program = [NSJSONSerialization JSONObjectWithData:source options:0 error:nil];
+      if (![program isKindOfClass:NSArray.class] || program.count > 256) return 2;
+      pump.exercise = program;
+    }
     if ((clicks && snapshot) || (exercise.count && (!clicks || !once))) {
       fprintf(stderr, "Click exercise requires a live interactive one-shot window.\n");
       return 2;
@@ -149,6 +167,8 @@ int main(int argc, const char **argv) {
     if ([catalog isKindOfClass:NSArray.class]) environment[@"TAGC_FRAME_IMAGE_REFS"] = @"1";
     if (layout) environment[@"PCC_DOCUMENT_LAYOUT"] = @"1";
     else [environment removeObjectForKey:@"PCC_DOCUMENT_LAYOUT"];
+    if (events) environment[@"PCC_DOCUMENT_EVENTS"] = @"1";
+    else [environment removeObjectForKey:@"PCC_DOCUMENT_EVENTS"];
     task.environment = environment;
     if (!snapshot) task.qualityOfService = NSQualityOfServiceUserInitiated;
     NSPipe *commands = [NSPipe pipe];
@@ -301,6 +321,7 @@ int main(int argc, const char **argv) {
       if (line) {
         NSData *prefix = [@"T2_BROWSER_FRAME " dataUsingEncoding:NSUTF8StringEncoding];
         if (line.length >= prefix.length && memcmp(line.bytes, prefix.bytes, prefix.length) == 0) {
+            if (pump.ready || pump.closed) { rendererFailed = YES; break; }
             if (receipt) receivedAt = NSProcessInfo.processInfo.systemUptime;
             frame = [line subdataWithRange:NSMakeRange(prefix.length, line.length - prefix.length)];
             NSDictionary *data = nil;
@@ -334,8 +355,7 @@ int main(int argc, const char **argv) {
                 pcc_gui_document_status(handle, documentStatus.UTF8String);
               NSString *title = data[@"title"];
               if (title.length)
-                window.title =
-                    [title stringByAppendingString:@" — translated preview"];
+                window.title = events ? title : [title stringByAppendingString:@" — translated preview"];
               [window displayIfNeeded];
             } else {
               [spinner stopAnimation:nil];
@@ -343,8 +363,15 @@ int main(int argc, const char **argv) {
               if (presented) pcc_gui_document_status(handle, "The view could not be updated.");
               if (once) { presented = NO; break; }
             }
+        } else if (events && line.length >= 17 && memcmp(line.bytes, "T2_BROWSER_READY ", 17) == 0) {
+          if (!presented || ![pump accept:line handle:handle generation:generation]) {
+            fprintf(stderr, "Invalid or stale document event request.\n");
+            rendererFailed = YES;
+            break;
+          }
         } else if (layout && line.length >= 15 && memcmp(line.bytes, "T2_BROWSER_BOX ", 15) == 0) {
-          if (!presented || !replyBox(handle, commands.fileHandleForWriting, line, generation)) {
+          if (!presented || pump.ready || pump.closed ||
+              !replyBox(handle, commands.fileHandleForWriting, line, generation)) {
             fprintf(stderr, "Invalid or stale document measurement.\n");
             presented = NO;
             break;
@@ -393,7 +420,7 @@ int main(int argc, const char **argv) {
             @"node_count" : @(pcc_gui_document_node_count(handle)),
             @"width" : @(window.contentView.bounds.size.width),
             @"height" : @(window.contentView.bounds.size.height),
-            @"interactive_application" : @NO,
+            @"interactive_application" : @(pump.acknowledged),
             @"frame_number" : @(generation),
               @"document_status" : documentStatus ?: @"",
             @"elapsed_seconds" : @(NSProcessInfo.processInfo.systemUptime - launchedAt),
@@ -463,6 +490,11 @@ int main(int argc, const char **argv) {
           if (!sent) { presented = NO; break; }
         }
       }
+      if (pump.ready && ![pump advance:window document:currentDocument channel:commands.fileHandleForWriting]) {
+        fprintf(stderr, "Document event was not accepted at step %lu.\n", (unsigned long)pump.step);
+        rendererFailed = YES;
+        break;
+      }
       if (clicks && presented && task.running) {
         int64_t index = pcc_gui_document_take_click(handle);
         if (index >= 0 && (NSUInteger)index < [currentDocument[@"nodes"] count]) {
@@ -520,7 +552,7 @@ int main(int argc, const char **argv) {
         presented = NO; break;
       }
       if (layout && presented && drained && launched && !task.running) {
-        if (!rendererFailed && task.terminationStatus != 0) {
+        if (!rendererFailed && (task.terminationStatus != 0 || (events && !pump.closed))) {
           rendererFailed = YES;
           pcc_gui_document_status(handle, "Renderer stopped. Showing the last frame.");
           fprintf(stderr, "Document renderer exited with status %d.\n", task.terminationStatus);
@@ -551,6 +583,7 @@ int main(int argc, const char **argv) {
     }
     pcc_gui_metal_window_close(handle);
     NSApp.delegate = nil;
-    return presented && !rendererFailed && (!exercise.count || (generation == exercise.count + 1 && !awaitingFrame)) ? 0 : 1;
+    return presented && !rendererFailed && (!events || !once || pump.closed) &&
+           (!exercise.count || (generation == exercise.count + 1 && !awaitingFrame)) ? 0 : 1;
   }
 }
