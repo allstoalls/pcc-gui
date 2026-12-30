@@ -78,6 +78,102 @@
   [self.actions addObject:@{@"index":@(index), @"kind":@(kind), @"text":[text copy],
       @"tag":source[@"tag"], @"id":source[@"attributes"][@"id"] ?: @""}];
 }
+// Measure the insertion point with the same line and glyph metrics as
+// painting. An empty editing host has a line box but no text range.
+- (NSRect)insertionRect {
+  if (!self.caret || !self.window) return NSZeroRect;
+  NSInteger host = [self.caret[@"host"] integerValue], at = [self.caret[@"node"] integerValue];
+  if (![self canEdit:host]) return NSZeroRect;
+  NSUInteger offset = [self.caret[@"offset"] unsignedIntegerValue];
+  PCCDocumentNode *subject = self.nodes[at];
+  if (subject.hidden || subject.invisible || subject.opacity <= 0) return NSZeroRect;
+  // For an element boundary prefer the first following text run, or
+  // the end of the preceding one if the selection follows the last child.
+  if (![subject.source[@"name"] isEqual:@"#text"] && [subject.source[@"children"] count]) {
+    NSArray *children = subject.source[@"children"];
+    BOOL after = offset == children.count;
+    NSInteger next = [children[after ? offset - 1 : offset] integerValue];
+    while ([self.nodes[next].source[@"children"] count]) {
+      NSArray *inside = self.nodes[next].source[@"children"];
+      next = [(after ? inside.lastObject : inside.firstObject) integerValue];
+    }
+    if ([self.nodes[next].source[@"name"] isEqual:@"#text"]) {
+      at = next;
+      subject = self.nodes[at];
+      offset = after ? [subject.source[@"text"] length] : 0;
+    }
+  }
+  NSRect rect;
+  if ([subject.source[@"name"] isEqual:@"#text"] && [subject.source[@"text"] length]) {
+    double b[4];
+    if (pcc_gui_document_text_rect((__bridge void *)self.window, at, (uint32_t)offset,
+                                   (uint32_t)offset, b) || b[3] <= 0) return NSZeroRect;
+    rect = NSMakeRect(b[0], b[1], 1, b[3]);
+  } else {
+    PCCDocumentNode *line = subject;
+    while (NSIsEmptyRect(line.frame) && line != self.nodes[host])
+      line = self.nodes[[line.source[@"parent"] unsignedIntegerValue]];
+    if (NSIsEmptyRect(line.frame)) return NSZeroRect;
+    NSRect content = pcc_doc_inner(line);
+    NSFont *font = pcc_doc_font(line);
+    PCCDocumentLine m = pcc_doc_line_metrics(NSMinY(content), line.lineHeight,
+                              self.window.backingScaleFactor, font.ascender, -font.descender);
+    CGFloat x = NSMinX(content);
+    if ([line.style[@"text-align"] isEqual:@"center"]) x = NSMidX(content);
+    if ([line.style[@"text-align"] isEqual:@"right"]) x = NSMaxX(content) - 1;
+    rect = NSMakeRect(x, m.top, 1, m.height);
+  }
+  for (NSInteger i = at; i > 0; i = [self.nodes[i].source[@"parent"] integerValue]) {
+    PCCDocumentNode *n = self.nodes[i];
+    if (n.hidden || n.opacity <= 0 || pcc_doc_fully_clipped(n) ||
+        [[n.source[@"attributes"][@"contenteditable"] lowercaseString] isEqual:@"false"]) return NSZeroRect;
+    if (n.hasLayout && (pcc_doc_clips(n, YES) || pcc_doc_clips(n, NO)))
+      rect = NSIntersectionRect(rect, n.frame);
+  }
+  return NSIntersectionRect(rect, self.bounds);
+}
+- (NSColor *)insertionColor {
+  PCCDocumentNode *node = self.nodes[[self.caret[@"node"] unsignedIntegerValue]];
+  NSString *ink = node.style[@"caret-color"];
+  if (!ink.length || [@[@"auto", @"currentcolor", @"initial", @"unset"] containsObject:ink.lowercaseString])
+    ink = node.style[@"color"] ?: @"black";
+  NSColor *color = pcc_doc_color(ink);
+  return [color colorWithAlphaComponent:color.alphaComponent * node.opacity];
+}
+- (void)positionInsertion {
+  NSRect r = [self insertionRect];
+  if (!NSEqualRects(self.caretRect, r)) {
+    self.caretRect = r;
+    [self.inputContext invalidateCharacterCoordinates];
+  }
+  if (NSIsEmptyRect(r) || ![self.caret[@"active"] boolValue]) {
+    [self.insertion removeFromSuperview];
+    self.insertion = nil;
+    return;
+  }
+  if (@available(macOS 14.0, *)) {
+    NSTextInsertionIndicator *indicator = (NSTextInsertionIndicator *)self.insertion;
+    if (!indicator) {
+      indicator = [[NSTextInsertionIndicator alloc] initWithFrame:r];
+      indicator.displayMode = NSTextInsertionIndicatorDisplayModeAutomatic;
+      self.insertion = indicator;
+      [self addSubview:indicator];
+    }
+    indicator.color = [self insertionColor];
+  } else {
+    if (!self.insertion) {
+      self.insertion = [[NSView alloc] initWithFrame:r];
+      self.insertion.wantsLayer = YES;
+      [self addSubview:self.insertion];
+    }
+    self.insertion.layer.backgroundColor = [self insertionColor].CGColor;
+  }
+  if (!NSEqualRects(self.insertion.frame, r)) self.insertion.frame = r;
+}
+- (NSView *)hitTest:(NSPoint)point {
+  NSView *hit = [super hitTest:point];
+  return self.insertion && [hit isDescendantOf:self.insertion] ? self : hit;
+}
 - (void)keyDown:(NSEvent *)event {
   if (!self.actions || ![self canEdit:self.editable]) {
     [super keyDown:event];
@@ -144,8 +240,11 @@
 - (NSRect)firstRectForCharacterRange:(NSRange)range actualRange:(NSRangePointer)actual {
   if (![self canEdit:self.editable]) return NSZeroRect;
   if (actual) *actual = self.selectedRange;
-  NSRect rect = pcc_doc_inner(self.nodes[self.editable]);
-  rect.size = NSMakeSize(1, self.nodes[self.editable].lineHeight);
+  NSRect rect = self.caretRect;
+  if (NSIsEmptyRect(rect) || [self.caret[@"host"] integerValue] != self.editable) {
+    rect = pcc_doc_inner(self.nodes[self.editable]);
+    rect.size = NSMakeSize(1, self.nodes[self.editable].lineHeight);
+  }
   return [self.window convertRectToScreen:[self convertRect:rect toView:nil]];
 }
 - (NSUInteger)characterIndexForPoint:(NSPoint)point { return NSNotFound; }

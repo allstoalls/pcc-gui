@@ -420,6 +420,55 @@ int main(void) {
       CHECK(pcc_gui_document_rect(window, 2, box) == 0);
       CHECK(box[0] == (pass == 1 ? 7 : 0) && box[2] == measured.client_width);
     }
+    // A collapsed selection belongs to one connected editing host. UTF-16
+    // offsets and the input method both use the painted line, including the
+    // advance of the surrogate pair. An inactive document retains position.
+    NSMutableDictionary *host = [node(1, 0, @"div", @[@2], @[
+      rule(@"font-size", @"14px"), rule(@"line-height", @"24px"),
+      rule(@"padding", @"4px 14px"), rule(@"height", @"56px"),
+      rule(@"white-space", @"pre-wrap"), rule(@"caret-color", @"#3040cc")]) mutableCopy];
+    host[@"attributes"] = @{@"contenteditable":@"true"};
+    textNode[@"text"] = @"A🍜B";
+    form[@"nodes"] = @[node(0, -1, @"", @[@1], @[]), host, textNode];
+    NSMutableDictionary *selectionPoint = [@{@"host":@1, @"node":@2, @"offset":@3, @"active":@YES} mutableCopy];
+    form[@"caret"] = selectionPoint;
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    CHECK(pcc_gui_document_bind_events(window, 1) == 0);
+    CHECK(pcc_gui_document_text_rect(window, 2, 3, 3, caret) == 0);
+    NSDictionary *insertion = pcc_gui_document_layout_observation(window)[@"caret"];
+    CHECK(insertion[@"attached"] == (__bridge id)kCFBooleanTrue && caret[0] > 14 && caret[3] > 0);
+    CHECK([insertion[@"x"] doubleValue] == caret[0] && [insertion[@"height"] doubleValue] == caret[3]);
+    CHECK([insertion[@"color"] isEqual:(@[@48, @64, @204, @255])]);
+    NSRect screen = [(id<NSTextInputClient>)view firstRectForCharacterRange:NSMakeRange(3, 0)
+                                                                  actualRange:NULL];
+    NSRect local = [view convertRect:[native convertRectFromScreen:screen] fromView:nil];
+    CHECK(fabs(NSMinX(local) - caret[0]) < .01 && fabs(NSMinY(local) - caret[1]) < .01);
+    if (@available(macOS 14.0, *)) {
+      CHECK([view.subviews.lastObject isKindOfClass:NSTextInsertionIndicator.class]);
+      NSPoint p = [view convertPoint:NSMakePoint(caret[0] + .5, caret[1] + 1) toView:view.superview];
+      CHECK([view hitTest:p] == view);
+    }
+    for (id bad in @[@5, @(-1), @1.5, @"3", @YES]) {
+      selectionPoint[@"offset"] = bad;
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 3);
+      CHECK([pcc_gui_document_layout_observation(window)[@"caret"] isEqual:insertion]);
+    }
+    selectionPoint[@"offset"] = @0;
+    selectionPoint[@"node"] = @1;
+    selectionPoint[@"active"] = @NO;
+    host[@"children"] = @[];
+    form[@"nodes"] = @[node(0, -1, @"", @[@1], @[]), host];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    insertion = pcc_gui_document_layout_observation(window)[@"caret"];
+    CHECK(insertion[@"attached"] == (__bridge id)kCFBooleanFalse && [insertion[@"x"] doubleValue] == 14);
+    CHECK([insertion[@"height"] doubleValue] > 0);
+    [form removeObjectForKey:@"caret"];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    CHECK(!pcc_gui_document_layout_observation(window)[@"caret"]);
     pcc_gui_metal_window_close(window);
     CHECK(pcc_gui_metal_window_is_closed(window) == 1);
     CHECK(pcc_gui_document_node_count(window) == -1);

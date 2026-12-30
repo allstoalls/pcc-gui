@@ -283,6 +283,9 @@ static NSString *pcc_doc_svg_aspect(NSData *encoded) {
 @property NSInteger pendingButton;
 @property NSMutableArray<NSDictionary *> *actions;
 @property NSInteger editable;
+@property NSDictionary *caret;
+@property NSRect caretRect;
+@property NSView *insertion;
 @property NSString *marked;
 @property NSRange markedSelection;
 @property CGFloat sourceWidth, sourceHeight;
@@ -852,7 +855,7 @@ static NSDictionary *pcc_doc_inherited(PCCDocumentNode *parent) {
     NSArray *properties = @[
       @"font-size", @"font-family", @"font-weight", @"font-style",
       @"line-height", @"color", @"text-align", @"white-space",
-      @"letter-spacing", @"visibility"
+      @"letter-spacing", @"visibility", @"caret-color"
     ];
     for (NSString *key in parent.style)
       if ([key hasPrefix:@"--"] || [properties containsObject:key])
@@ -918,6 +921,7 @@ static NSDictionary *pcc_doc_cascade(PCCDocumentNode *n, PCCDocumentNode *parent
       }
       continue;
     }
+    if ([name isEqual:@"caret-color"] && [value isEqual:@"unset"]) value = @"inherit";
     if ([name isEqual:@"visibility"]) {
       if ([value isEqual:@"initial"]) value = @"visible";
       if ([value isEqual:@"unset"]) value = @"inherit";
@@ -1327,6 +1331,37 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
   if (n.ownOpacity < 1) CGContextEndTransparencyLayer(group);
   [NSGraphicsContext restoreGraphicsState];
 }
+// A producer can attach one collapsed selection to a frame. Validate it
+// against the incoming tree before exchanging either the tree or the caret.
+// An element offset counts children. A text offset counts UTF-16 units.
+static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> *nodes, NSSet *connected) {
+  if (!caret) return YES;
+  if (![caret isKindOfClass:NSDictionary.class] ||
+      ![caret[@"active"] isKindOfClass:NSNumber.class] ||
+      CFGetTypeID((__bridge CFTypeRef)caret[@"active"]) != CFBooleanGetTypeID()) return NO;
+  for (NSString *name in @[@"host", @"node", @"offset"]) {
+    NSNumber *value = caret[name];
+    if (![value isKindOfClass:NSNumber.class] ||
+        CFGetTypeID((__bridge CFTypeRef)value) == CFBooleanGetTypeID() ||
+        !isfinite(value.doubleValue) || value.doubleValue < 0 || value.doubleValue > UINT32_MAX ||
+        value.doubleValue != value.unsignedIntegerValue) return NO;
+  }
+  if (![connected containsObject:caret[@"host"]] || ![connected containsObject:caret[@"node"]]) return NO;
+  NSUInteger host = [caret[@"host"] unsignedIntegerValue], at = [caret[@"node"] unsignedIntegerValue];
+  NSString *edit = [nodes[host].source[@"attributes"][@"contenteditable"] lowercaseString];
+  if (!edit || ![@[@"", @"true", @"plaintext-only"] containsObject:edit]) return NO;
+  NSDictionary *subject = nodes[at].source;
+  BOOL text = [subject[@"name"] isEqual:@"#text"];
+  if (!text && ![subject[@"tag"] length]) return NO;
+  NSUInteger limit = text ? [subject[@"text"] length] : [subject[@"children"] count];
+  if ([caret[@"offset"] unsignedIntegerValue] > limit) return NO;
+  while (at != host) {
+    if (!at || [[nodes[at].source[@"attributes"][@"contenteditable"] lowercaseString] isEqual:@"false"])
+      return NO;
+    at = [nodes[at].source[@"parent"] unsignedIntegerValue];
+  }
+  return YES;
+}
 @implementation PCCDocumentView
 #include "pcc_gui_document_input.inc"
 - (void)controlTextDidChange:(NSNotification *)notification {
@@ -1342,9 +1377,10 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
 }
 - (void)layout {
   [super layout];
-  if (self.password) {
+  if (self.password || self.caret) {
     pcc_doc_layout(self.nodes[0], self.bounds);
     [self positionPassword];
+    [self positionInsertion];
   }
 }
 - (void)bindPassword:(NSInteger)index keepEditor:(BOOL)keep {
@@ -1539,6 +1575,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
             return 3;
       }
     }
+    if (!pcc_doc_check_caret(raw[@"caret"], nodes, seen) || (index >= 0 && raw[@"caret"])) return 3;
     NSWindow *window = (__bridge NSWindow *)handle;
     PCCDocumentView *previous = objc_getAssociatedObject(window, &pcc_doc_key);
     pcc_doc_styles(nodes[0], nil, 0, previous.nodes);
@@ -1608,6 +1645,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     PCCDocumentView *view = previous ?: [[PCCDocumentView alloc] initWithFrame:window.contentView.bounds];
     view.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
     view.nodes = nodes;
+    view.caret = raw[@"caret"];
     view.images = images;
     view.sourceWidth = width;
     view.sourceHeight = height;
@@ -1619,6 +1657,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     [view bindPassword:index keepEditor:keepEditor];
     objc_setAssociatedObject(window, &pcc_doc_key, view,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    [view positionInsertion];
     if ([pcc_metal_view window] == window)
       pcc_metal_view.hidden = YES;
     [view setNeedsDisplay:YES];
@@ -1748,6 +1787,7 @@ int32_t pcc_gui_document_scroll(void *handle, int64_t index, uint32_t axes,
   if (axes & 2) requested.y = y;
   if (pcc_doc_scroll(node, requested, result)) {
     [view positionPassword];
+    [view positionInsertion];
     [view setNeedsDisplay:YES];
   }
   return 0;
@@ -1879,8 +1919,17 @@ NSDictionary *pcc_gui_document_layout_observation(void *handle) {
       @"borderColor":pcc_doc_color_channels(node.style[@"border-color"] ?: @"transparent")
     }];
   }
-  return @{@"width":@(NSWidth(view.bounds)), @"height":@(NSHeight(view.bounds)),
-           @"scale":@(window.backingScaleFactor), @"nodes":rows};
+  NSMutableDictionary *result = [@{@"width":@(NSWidth(view.bounds)), @"height":@(NSHeight(view.bounds)),
+           @"scale":@(window.backingScaleFactor), @"nodes":rows} mutableCopy];
+  if (view.caret) {
+    NSRect caret = view.caretRect;
+    NSColor *ink = [[view insertionColor] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+    result[@"caret"] = @{@"x":@(NSMinX(caret)), @"y":@(NSMinY(caret)), @"width":@(NSWidth(caret)),
+                          @"height":@(NSHeight(caret)), @"attached":(view.insertion.superview == view ? @YES : @NO),
+                          @"color":@[@(lround(255*ink.redComponent)), @(lround(255*ink.greenComponent)),
+                                     @(lround(255*ink.blueComponent)), @(lround(255*ink.alphaComponent))]};
+  }
+  return result;
 }
 int32_t pcc_gui_document_visible_text(void *handle, int64_t index) {
   return pcc_doc_visible_region(handle, index, YES);

@@ -26,6 +26,16 @@ the input pipe. For a one-shot AppKit test, add `--once --exercise-events
 STEPS.json --receipt RESULT`. Use `--background-exercise` to leave the
 current application in front. The exercise still creates a real window.
 
+A frame can report a collapsed selection with an optional field such as
+`"caret": {"host": 1, "node": 2, "offset": 3, "active": true}`. The host
+must be a connected editable element. The offset counts UTF-16 units in
+a Text node and children at an element boundary. Omit the field for a range
+or no selection. Use the document's activation state for `active`. The
+inactive window keeps the position and hides the indicator. On macOS 14+
+AppKit manages blinking. The insertion indicator and the input method use
+the same measured coordinates. See the
+[document fixture](tests/fixtures/document_presentation.m) for examples.
+
 A `wait` step checks the painted text and optionally an ancestor attribute
 and value. A `wait-element` step checks for an attribute and value on a
 visible box, including a disabled control. Neither step dispatches a click.
