@@ -211,7 +211,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property BOOL hasLayout, measured;
 @property CGFloat measuredWidth;
 @property NSSize measuredSize;
-@property BOOL hidden, hasEditor;
+@property BOOL hidden, invisible, hasEditor;
 @property NSImage *vector;
 @property CGFloat fontSize, lineHeight, opacity;
 @end
@@ -349,7 +349,7 @@ static void pcc_doc_append_runs(PCCDocumentNode *n, NSMutableAttributedString *t
                         NSFontAttributeName : pcc_doc_font(n),
                         NSForegroundColorAttributeName : [color
                             colorWithAlphaComponent:color.alphaComponent *
-                                                    n.opacity]
+                                                    (n.invisible ? 0 : n.opacity)]
                       }]];
   }
   for (PCCDocumentNode *child in n.children)
@@ -756,7 +756,7 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
       if ([key hasPrefix:@"--"] || [@[
             @"font-size", @"font-family", @"font-weight", @"font-style",
             @"line-height", @"color", @"text-align", @"white-space",
-            @"letter-spacing"
+            @"letter-spacing", @"visibility"
           ] containsObject:key])
         style[key] = parent.style[key];
   }
@@ -805,6 +805,10 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
       }
       continue;
     }
+    if ([name isEqual:@"visibility"]) {
+      if ([value isEqual:@"initial"]) value = @"visible";
+      if ([value isEqual:@"unset"]) value = @"inherit";
+    }
     if ([value isEqual:@"inherit"]) {
       if (parent.style[name])
         style[name] = parent.style[name];
@@ -836,6 +840,7 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
   }
   n.style = style;
   NSString *tag = n.source[@"tag"];
+  n.invisible = [style[@"visibility"] isEqual:@"hidden"] || [style[@"visibility"] isEqual:@"collapse"];
   n.hidden = parent.hidden || [style[@"display"] isEqual:@"none"] ||
              (n.source[@"attributes"][@"hidden"] && !style[@"display"]) ||
              [@[ @"head", @"script", @"style", @"link", @"meta", @"title" ]
@@ -1011,15 +1016,16 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:n.frame
                                                         xRadius:radius
                                                         yRadius:radius];
-  pcc_doc_outer_shadows(n, shape, radius);
+  if (!n.invisible) pcc_doc_outer_shadows(n, shape, radius);
   NSColor *background =
       pcc_doc_color(n.style[@"background-color"] ?: n.style[@"background"]);
-  [[background colorWithAlphaComponent:background.alphaComponent * n.opacity]
-      setFill];
-  [shape fill];
+  if (!n.invisible) {
+    [[background colorWithAlphaComponent:background.alphaComponent * n.opacity] setFill];
+    [shape fill];
+  }
   CGFloat border = pcc_doc_length(n.style[@"border-width"], n.frame.size.width,
                                   n.fontSize, 0);
-  if (border > 0) {
+  if (border > 0 && !n.invisible) {
     NSColor *color = pcc_doc_color(n.style[@"border-color"] ?: @"transparent");
     [[color colorWithAlphaComponent:color.alphaComponent * n.opacity]
         setStroke];
@@ -1033,12 +1039,12 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   if (pcc_doc_clips(n, YES) || pcc_doc_clips(n, NO))
     [shape addClip];
   if ([n.source[@"tag"] isEqual:@"svg"]) {
-    [n.vector drawInRect:n.frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+    if (!n.invisible) [n.vector drawInRect:n.frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
                fraction:n.opacity respectFlipped:YES hints:nil];
   } else if ([n.source[@"tag"] isEqual:@"img"]) {
     PCCDocumentImage *asset = images[n.source[@"attributes"][@"src"]];
     NSImage *image = asset.image;
-    if (image) {
+    if (image && !n.invisible) {
       NSRect rect = n.frame;
       if (asset.aspect && ![asset.aspect isEqual:@"none"]) {
         CGFloat sx = rect.size.width / image.size.width,
@@ -1197,7 +1203,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
 - (NSInteger)buttonAtEvent:(NSEvent *)event {
   NSPoint p = [self convertPoint:event.locationInWindow fromView:nil];
   for (PCCDocumentNode *node in self.nodes.reverseObjectEnumerator) {
-    if (!node.hidden && NSPointInRect(p, node.frame) &&
+    if (!node.hidden && !node.invisible && NSPointInRect(p, node.frame) &&
         [node.source[@"tag"] isEqual:@"button"] &&
         !node.source[@"attributes"][@"disabled"])
       return [node.source[@"index"] integerValue];
@@ -1387,7 +1393,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
       NSDictionary *attrs = node.source[@"attributes"];
       if (![node.source[@"tag"] isEqual:@"input"] ||
           ![[attrs[@"type"] lowercaseString] isEqual:@"password"]) return 3;
-      if (NSIsEmptyRect(node.frame) || node.hidden || attrs[@"disabled"] || attrs[@"readonly"])
+      if (NSIsEmptyRect(node.frame) || node.hidden || node.invisible || attrs[@"disabled"] || attrs[@"readonly"])
         index = -1;
     }
     BOOL keepEditor = index >= 0 && previous.password && previous.passwordNode == index &&
@@ -1597,6 +1603,24 @@ int32_t pcc_gui_document_text_rect(void *handle, int64_t index, uint32_t start, 
   xywh[1] = NSMinY(result);
   xywh[2] = result.size.width;
   xywh[3] = result.size.height;
+  return 0;
+}
+int32_t pcc_gui_document_visible_text(void *handle, int64_t index) {
+  if (!pcc_doc_known(handle)) return 0;
+  PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
+  if (!view || index < 0 || index >= (int64_t)view.nodes.count) return 0;
+  PCCDocumentNode *node = view.nodes[index];
+  NSUInteger length = [node.source[@"text"] length];
+  if (node.invisible || node.opacity <= 0 || !length || length > UINT32_MAX) return 0;
+  double r[4];
+  if (pcc_gui_document_text_rect(handle, index, 0, (uint32_t)length, r)) return 0;
+  NSRect visible = NSIntersectionRect(view.bounds, NSMakeRect(r[0], r[1], r[2], r[3]));
+  for (PCCDocumentNode *at = node; at; at = at.container) {
+    if (at.hidden || pcc_doc_fully_clipped(at) || NSIsEmptyRect(visible)) return 0;
+    if (pcc_doc_clips(at, YES) || pcc_doc_clips(at, NO))
+      visible = NSIntersectionRect(visible, at.frame);
+    if (at == view.nodes[0]) return !NSIsEmptyRect(visible);
+  }
   return 0;
 }
 int32_t pcc_gui_document_measure(void *handle, int64_t index, PCCDocumentBox *box) {

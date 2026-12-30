@@ -36,6 +36,9 @@ int32_t pcc_gui_document_scroll(void *window, int64_t node, uint32_t axes,
 /* UTF-16 offsets in one Text node, using the painted Core Text runs. */
 int32_t pcc_gui_document_text_rect(void *window, int64_t node, uint32_t start,
                                    uint32_t end, double *xywh);
+/* A connected text node with a painted range in the visible viewport.
+ * Unlike geometry, this includes inherited visibility and ancestor clips. */
+int32_t pcc_gui_document_visible_text(void *window, int64_t node);
 /* The current principal box in CSS pixels. The renderer and geometry
  * queries share the same layout pass, including the current view bounds. */
 typedef struct {

@@ -257,6 +257,31 @@ int main(void) {
     [view setFrameSize:NSMakeSize(300, 200)];
     CHECK(pcc_gui_document_rect(window, 1, box) == 0);
     CHECK(box[2] == 90 && box[3] == wrapped);
+    CHECK(pcc_gui_document_visible_text(window, 2) == 1);
+    CHECK(pcc_gui_document_visible_text(window, 1) == 0);
+    // Visibility suppresses paint and activation without removing a box.
+    // A visible child may opt back in inside a hidden ancestor.
+    NSMutableDictionary *fragment = [node(3, 2, @"", @[], @[]) mutableCopy];
+    fragment[@"name"] = @"#text";
+    fragment[@"text"] = @"visible";
+    for (NSString *visibility in @[@"inherit", @"visible", @"hidden", @"collapse"]) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"visibility", @"hidden")]),
+        node(2, 1, @"button", @[@3], @[rule(@"width", @"120px"), rule(@"height", @"24px"),
+                                       rule(@"visibility", visibility)]),
+        fragment
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[2] == 120 && box[3] == 24);
+      CHECK(pcc_gui_document_text_rect(window, 3, 0, 7, range) == 0 && range[2] > 0);
+      CHECK(pcc_gui_document_visible_text(window, 3) == [visibility isEqual:@"visible"]);
+      CHECK(pcc_gui_document_enable_button(window, 2) == 0);
+      [view mouseDown:mouse(NSEventTypeLeftMouseDown,point)];
+      [view mouseUp:mouse(NSEventTypeLeftMouseUp,point)];
+      CHECK(pcc_gui_document_take_click(window) == ([visibility isEqual:@"visible"] ? 2 : -1));
+    }
     pcc_gui_metal_window_close(window);
     CHECK(pcc_gui_metal_window_is_closed(window) == 1);
     CHECK(pcc_gui_document_node_count(window) == -1);

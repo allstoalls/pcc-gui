@@ -51,12 +51,8 @@
       NSInteger parent = [node[@"parent"] integerValue];
       // Require the text's own painted line to intersect the window. A
       // visible container can have off-screen or unpainted text children.
-      double r[4];
-      if ([node[@"text"] length] > UINT32_MAX ||
-          pcc_gui_document_text_rect((__bridge void *)window, [node[@"index"] integerValue],
-                                     0, (uint32_t)[node[@"text"] length], r) ||
-          r[2] <= 0 || r[3] <= 0 ||
-          !NSIntersectsRect(window.contentView.bounds, NSMakeRect(r[0], r[1], r[2], r[3]))) continue;
+      if (!pcc_gui_document_visible_text((__bridge void *)window, [node[@"index"] integerValue]))
+        continue;
       BOOL matched = !key;
       for (NSUInteger depth = 0; parent > 0 && parent < (NSInteger)nodes.count && depth < nodes.count; ++depth) {
         NSDictionary *ancestor = nodes[parent];

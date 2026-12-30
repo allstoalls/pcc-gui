@@ -6,7 +6,7 @@
 }
 - (BOOL)canActivate:(PCCDocumentNode *)node {
   NSDictionary *attrs = node.source[@"attributes"];
-  if (node.hidden || pcc_doc_fully_clipped(node) || NSIsEmptyRect(node.frame) || attrs[@"disabled"] ||
+  if (node.hidden || node.invisible || pcc_doc_fully_clipped(node) || NSIsEmptyRect(node.frame) || attrs[@"disabled"] ||
       attrs[@"hidden"] || [attrs[@"aria-disabled"] isEqual:@"true"] ||
       [node.style[@"pointer-events"] isEqual:@"none"]) return NO;
   NSString *edit = [attrs[@"contenteditable"] lowercaseString];
