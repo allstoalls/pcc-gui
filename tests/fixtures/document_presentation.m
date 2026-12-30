@@ -217,6 +217,32 @@ int main(void) {
     CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
     CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[0] == 0);
     CHECK(pcc_gui_document_rect(window, 3, box) == 0 && box[0] == 250);
+    // Percentage translations use the border box, not the parent's width.
+    // Preserve hit testing after scrolling and a repeated layout query.
+    form[@"nodes"] = @[
+      node(0, -1, @"", @[@1], @[]),
+      node(1, 0, @"div", @[@2], @[rule(@"position", @"relative"), rule(@"height", @"100%"),
+           rule(@"background-color", @"white"), rule(@"background", @"transparent")]),
+      node(2, 1, @"button", @[@3], @[rule(@"position", @"absolute"), rule(@"left", @"50%"),
+           rule(@"top", @"35px"), rule(@"width", @"80px"), rule(@"height", @"40px"), rule(@"overflow", @"auto"),
+           rule(@"transform", @"translateX(-50%) translateY(25%)"), rule(@"background", @"transparent"),
+           rule(@"background-color", @"#ff0000")]),
+      node(3, 2, @"div", @[], @[rule(@"height", @"100px")])
+    ];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[0] == 110 && box[1] == 45);
+    double scrollValues[4];
+    CHECK(pcc_gui_document_scroll(window, 2, 2, 0, 12, scrollValues) == 0 && scrollValues[3] == 12);
+    CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[0] == 110 && box[1] == 45);
+    CHECK(pcc_gui_document_rect(window, 3, box) == 0 && box[0] == 110 && box[1] == 33);
+    NSArray *layers = pcc_gui_document_layout_observation(window)[@"nodes"];
+    CHECK([layers[0][@"background"][3] intValue] == 0 && [layers[1][@"background"][3] intValue] == 255);
+    CHECK(pcc_gui_document_enable_button(window, 2) == 0);
+    NSPoint translatedPoint = [view convertPoint:NSMakePoint(123, 60) toView:nil];
+    [view mouseDown:mouse(NSEventTypeLeftMouseDown, translatedPoint)];
+    [view mouseUp:mouse(NSEventTypeLeftMouseUp, translatedPoint)];
+    CHECK(pcc_gui_document_take_click(window) == 2);
     // The nearer red layer covers blue at the overlap. A transparent
     // center keeps the original white background, even with a spread.
     form[@"nodes"] = @[
@@ -351,6 +377,35 @@ int main(void) {
     CHECK(box[2] == 90 && box[3] == wrapped);
     CHECK(pcc_gui_document_visible_text(window, 2) == 1);
     CHECK(pcc_gui_document_visible_text(window, 1) == 0);
+    // Normal text wraps on the available width. The collapsed break space
+    // does not shift a centered line. Keep one long word on the same line.
+    textNode[@"text"] = @"word word";
+    for (NSString *style in @[@"normal", @"nowrap"]) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"p", @[@2], @[rule(@"white-space",style), rule(@"width",@"56px"),
+             rule(@"font-family",@"Menlo"), rule(@"font-size",@"16px"),
+             rule(@"line-height",@"20px"), rule(@"letter-spacing", @"0.125em"), rule(@"text-align",@"center")]),
+        textNode
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      CHECK(pcc_gui_document_rect(window, 1, box) == 0 && box[2] == 56);
+      CHECK(box[3] == ([style isEqual:@"normal"] ? 40 : 20));
+      CHECK(pcc_gui_document_text_rect(window, 2, 0, 4, range) == 0);
+      CHECK(pcc_gui_document_text_rect(window, 2, 5, 9, caret) == 0);
+      CHECK(range[2] > 45 && range[2] < 47);
+      if ([style isEqual:@"normal"]) {
+        CHECK(fabs(caret[0] - range[0]) < 0.01 && fabs(caret[1] - range[1] - 20) < 0.01);
+        CHECK(fabs(range[0] + range[2] / 2 - 28) < 0.01);
+      } else CHECK(caret[1] == range[1]);
+    }
+    textNode[@"text"] = @"unbreakable";
+    form[@"nodes"] = @[node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"max-width",@"24px"),rule(@"line-height",@"20px")]),textNode];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    CHECK(pcc_gui_document_rect(window, 1, box) == 0 && box[3] == 20);
     // Visibility suppresses paint and activation without removing a box.
     // A visible child may opt back in inside a hidden ancestor.
     NSMutableDictionary *fragment = [node(3, 2, @"", @[], @[]) mutableCopy];

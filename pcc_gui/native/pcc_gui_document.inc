@@ -1,5 +1,6 @@
 // Principal-box presentation of translated DOM/CSS data; no source JS executes.
 #include "pcc_gui_document.h"
+#import <CoreFoundation/CFStringTokenizer.h>
 #import <objc/runtime.h>
 static NSString *pcc_doc_trim(NSString *s) {
   return
@@ -210,7 +211,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSData *vectorSource;
 @property NSMutableArray<PCCDocumentNode *> *children;
 @property (weak) PCCDocumentNode *container;
-@property NSRect frame;
+@property NSRect frame, layoutFrame;
 @property NSPoint scroll;
 @property BOOL hasLayout, measured;
 @property CGFloat measuredWidth, backingScale;
@@ -219,7 +220,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSImage *vector;
 @property BOOL svgTransformKnown;
 @property NSSize svgScale;
-@property CGFloat fontSize, lineHeight, opacity, ownOpacity;
+@property CGFloat fontSize, lineHeight, letterSpacing, opacity, ownOpacity;
 @end
 @implementation PCCDocumentNode
 @end
@@ -402,8 +403,9 @@ static BOOL pcc_doc_fully_clipped(PCCDocumentNode *node) {
   return [node.style[@"clip-path"] isEqual:@"inset(50%)"];
 }
 static NSString *pcc_doc_run_text(PCCDocumentNode *n, NSString *value) {
-  if ([n.style[@"white-space"] isEqual:@"pre-wrap"]) return value;
-  return [value stringByReplacingOccurrencesOfString:@"\\s+" withString:@" "
+  if ([n.style[@"white-space"] isEqual:@"pre-wrap"] || [n.style[@"white-space"] isEqual:@"pre"]) return value;
+  // Collapsible CSS whitespace excludes the no-break space.
+  return [value stringByReplacingOccurrencesOfString:@"[ \\t\\n\\r\\f]+" withString:@" "
                    options:NSRegularExpressionSearch range:NSMakeRange(0, value.length)];
 }
 static void pcc_doc_append_runs(PCCDocumentNode *n, NSMutableAttributedString *text,
@@ -415,15 +417,15 @@ static void pcc_doc_append_runs(PCCDocumentNode *n, NSMutableAttributedString *t
     if (subject == n && origin) *origin = text.length;
     value = pcc_doc_run_text(n, value);
     NSColor *color = pcc_doc_color(n.style[@"color"] ?: @"black");
-    [text appendAttributedString:
-              [[NSAttributedString alloc]
-                  initWithString:value
-                      attributes:@{
-                        NSFontAttributeName : pcc_doc_font(n),
-                        NSForegroundColorAttributeName : [color
-                            colorWithAlphaComponent:color.alphaComponent *
-                                                    (n.invisible || !groupOpacity ? 0 : n.opacity / groupOpacity)]
-                      }]];
+    NSMutableDictionary *attributes = [@{
+      NSFontAttributeName : pcc_doc_font(n),
+      NSForegroundColorAttributeName : [color colorWithAlphaComponent:color.alphaComponent *
+          (n.invisible || !groupOpacity ? 0 : n.opacity / groupOpacity)]
+    } mutableCopy];
+    // Core Text applies tracking after shaping, once per character cluster.
+    if (n.letterSpacing != 0)
+      attributes[(__bridge NSString *)kCTTrackingAttributeName] = @(n.letterSpacing);
+    [text appendAttributedString:[[NSAttributedString alloc] initWithString:value attributes:attributes]];
   }
   for (PCCDocumentNode *child in n.children)
     pcc_doc_append_runs(child, text, subject, origin, groupOpacity);
@@ -455,19 +457,45 @@ static CGFloat pcc_doc_edge(PCCDocumentNode *n, NSString *kind, NSString *side,
 // keeps composed characters together and honors explicit line breaks.
 static NSArray<NSValue *> *pcc_doc_lines(PCCDocumentNode *n,
                                          NSAttributedString *text, CGFloat width) {
-  if (![n.style[@"white-space"] isEqual:@"pre-wrap"] || text.length == 0)
+  NSString *white = n.style[@"white-space"];
+  BOOL preserve = [white isEqual:@"pre-wrap"] || [white isEqual:@"pre"];
+  if ([white isEqual:@"nowrap"] || text.length == 0 ||
+      (!preserve && text.size.width <= width + 0.00001))
     return @[[NSValue valueWithRange:NSMakeRange(0, text.length)]];
   CTTypesetterRef setter = CTTypesetterCreateWithAttributedString(
       (__bridge CFAttributedStringRef)text);
+  if ([white isEqual:@"pre"]) width = CGFLOAT_MAX;
+  CFStringTokenizerRef breaks = NULL;
+  if (!preserve && ![n.style[@"overflow-wrap"] isEqual:@"anywhere"] &&
+      ![n.style[@"overflow-wrap"] isEqual:@"break-word"] && ![n.style[@"word-break"] isEqual:@"break-all"])
+    breaks = CFStringTokenizerCreate(NULL, (__bridge CFStringRef)text.string, CFRangeMake(0, text.length),
+                                     kCFStringTokenizerUnitLineBreak, NULL);
   NSMutableArray<NSValue *> *lines = [NSMutableArray array];
   NSUInteger start = 0;
   while (start < text.length) {
     CFIndex count = CTTypesetterSuggestLineBreak(setter, start, MAX(1, width));
     if (count <= 0)
       count = [text.string rangeOfComposedCharacterSequenceAtIndex:start].length;
-    [lines addObject:[NSValue valueWithRange:NSMakeRange(start, count)]];
-    start += count;
+    NSUInteger end = start + count;
+    if (!preserve) {
+      // A typesetter can force a break between two letters when the
+      // first word alone overflows. Normal wrapping preserves that word.
+      NSString *string = text.string;
+      if (breaks && end < text.length && CFStringTokenizerGoToTokenAtIndex(breaks, start)) {
+        CFRange first = CFStringTokenizerGetCurrentTokenRange(breaks);
+        if (first.location >= 0) end = MAX(end, (NSUInteger)(first.location + first.length));
+      }
+      while (start < end && [string characterAtIndex:start] == ' ') start++;
+      NSUInteger painted = end;
+      while (painted > start && [string characterAtIndex:painted-1] == ' ') painted--;
+      if (painted > start)
+        [lines addObject:[NSValue valueWithRange:NSMakeRange(start, painted-start)]];
+    } else {
+      [lines addObject:[NSValue valueWithRange:NSMakeRange(start, count)]];
+    }
+    start = end;
   }
+  if (breaks) CFRelease(breaks);
   CFRelease(setter);
   return lines;
 }
@@ -539,9 +567,10 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
           pb = pcc_doc_edge(n, @"padding", @"bottom", width);
   CGFloat w = 0, h = 0;
   CGFloat limit = pcc_doc_length(n.style[@"max-width"], width, n.fontSize, CGFLOAT_MAX);
+  CGFloat assigned = pcc_doc_length(n.style[@"width"], width, n.fontSize, width);
   CGFloat border = pcc_doc_border(n, width);
   CGFloat reserved = pcc_doc_gutters(n, width);
-  CGFloat available = MAX(0, MIN(width, limit) - pl - pr - 2 * border - reserved);
+  CGFloat available = MAX(0, MIN(assigned, limit) - pl - pr - 2 * border - reserved);
   if ([n.source[@"tag"] isEqual:@"img"] || [n.source[@"tag"] isEqual:@"svg"]) {
     w = [n.source[@"attributes"][@"width"] doubleValue];
     h = [n.source[@"attributes"][@"height"] doubleValue];
@@ -554,6 +583,8 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
       w = MAX(w, [text attributedSubstringFromRange:part.rangeValue].size.width);
     if ([n.style[@"white-space"] isEqual:@"pre-wrap"])
       w = MIN(available, ceil(w));
+    else if (lines.count > 1)
+      w = MAX(available, w);
     h = n.lineHeight * lines.count;
   } else {
     BOOL flex = [n.style[@"display"] isEqual:@"flex"] ||
@@ -656,14 +687,44 @@ static NSRect pcc_doc_positioned_frame(PCCDocumentNode *node, NSRect fallback) {
               isfinite(bottom) ? NSMaxY(block) - bottom - h : NSMinY(fallback);
   return NSMakeRect(x, y, w, h);
 }
+// Resolve percentage translations against the element's own border box.
+// Keep the untransformed assignment for layout caching and scroll reflow.
+static NSPoint pcc_doc_translation(PCCDocumentNode *node, NSSize size) {
+  NSString *transform = node.style[@"transform"];
+  if (!transform.length || [transform isEqual:@"none"]) return NSZeroPoint;
+  NSPoint offset = NSZeroPoint;
+  for (NSString *part in pcc_doc_words(transform)) {
+    NSRange open = [part rangeOfString:@"("];
+    if (open.location == NSNotFound || ![part hasSuffix:@")"]) return NSZeroPoint;
+    NSString *op = [part substringToIndex:open.location].lowercaseString;
+    NSString *arguments = [part substringWithRange:NSMakeRange(NSMaxRange(open), part.length - NSMaxRange(open) - 1)];
+    NSArray *args = [arguments componentsSeparatedByString:@","];
+    CGFloat x = 0, y = 0;
+    if ([op isEqual:@"translatey"] && args.count == 1) {
+      y = pcc_doc_length(pcc_doc_trim(args[0]), size.height, node.fontSize, NAN);
+    } else if (([op isEqual:@"translatex"] && args.count == 1) ||
+               ([op isEqual:@"translate"] && args.count <= 2) ||
+               ([op isEqual:@"translate3d"] && args.count == 3 &&
+                pcc_doc_length(pcc_doc_trim(args[2]), 0, node.fontSize, NAN) == 0)) {
+      x = pcc_doc_length(pcc_doc_trim(args[0]), size.width, node.fontSize, NAN);
+      if (args.count >= 2)
+        y = pcc_doc_length(pcc_doc_trim(args[1]), size.height, node.fontSize, NAN);
+    } else return NSZeroPoint;
+    if (!isfinite(x) || !isfinite(y)) return NSZeroPoint;
+    offset.x += x;
+    offset.y += y;
+  }
+  return offset;
+}
 static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
   // Layout, drawing and synchronous box queries share the same immutable
   // tree. A resize changes the frame. A document commit replaces every node.
-  if (n.hasLayout && NSEqualPoints(n.frame.origin, frame.origin) &&
-      NSEqualSizes(n.frame.size, frame.size))
-    return;
+  if (n.hasLayout && NSEqualPoints(n.layoutFrame.origin, frame.origin) &&
+      NSEqualSizes(n.layoutFrame.size, frame.size)) return;
   n.hasLayout = YES;
-  n.frame = frame;
+  n.layoutFrame = frame;
+  NSPoint offset = pcc_doc_translation(n, frame.size);
+  n.frame = NSOffsetRect(frame, offset.x, offset.y);
   if (n.hidden || pcc_doc_textbox(n) || [n.source[@"tag"] isEqual:@"img"] ||
       [n.source[@"tag"] isEqual:@"svg"])
     return;
@@ -871,7 +932,7 @@ static BOOL pcc_doc_scroll(PCCDocumentNode *node, NSPoint requested, double *res
   if (NSEqualPoints(next, node.scroll)) return NO;
   node.scroll = next;
   node.hasLayout = NO;
-  pcc_doc_layout(node, node.frame);
+  pcc_doc_layout(node, node.layoutFrame);
   return YES;
 }
 static NSDictionary *pcc_doc_inherited(PCCDocumentNode *parent) {
@@ -881,7 +942,7 @@ static NSDictionary *pcc_doc_inherited(PCCDocumentNode *parent) {
     NSArray *properties = @[
       @"font-size", @"font-family", @"font-weight", @"font-style",
       @"line-height", @"color", @"text-align", @"white-space",
-      @"letter-spacing", @"visibility", @"caret-color"
+      @"word-break", @"overflow-wrap", @"visibility", @"caret-color"
     ];
     for (NSString *key in parent.style)
       if ([key hasPrefix:@"--"] || [properties containsObject:key])
@@ -951,6 +1012,18 @@ static NSDictionary *pcc_doc_cascade(PCCDocumentNode *n, PCCDocumentNode *parent
       continue;
     }
     if ([name isEqual:@"caret-color"] && [value isEqual:@"unset"]) value = @"inherit";
+    if ([name isEqual:@"letter-spacing"] &&
+        ([value isEqual:@"inherit"] || [value isEqual:@"unset"])) {
+      [style removeObjectForKey:name];
+      continue;
+    }
+    // A background shorthand resets the earlier color longhand, including
+    // when its own color is transparent or omitted. A later longhand wins.
+    if ([name isEqual:@"background"]) {
+      [style removeObjectForKey:@"background-color"];
+      if ([value isEqual:@"inherit"])
+        value = parent.style[@"background-color"] ?: parent.style[@"background"] ?: @"transparent";
+    }
     if ([name isEqual:@"visibility"]) {
       if ([value isEqual:@"initial"]) value = @"visible";
       if ([value isEqual:@"unset"]) value = @"inherit";
@@ -1090,6 +1163,10 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
   n.fontSize = pcc_doc_length(
       style[@"font-size"], parent ? parent.fontSize : 16,
       parent ? parent.fontSize : 16, parent ? parent.fontSize : 16);
+  // The inherited value of an em length is the parent's computed length.
+  n.letterSpacing = style[@"letter-spacing"]
+      ? pcc_doc_length(style[@"letter-spacing"], n.fontSize, n.fontSize, 0)
+      : parent.letterSpacing;
   n.lineHeight = pcc_doc_length(style[@"line-height"], n.fontSize, n.fontSize,
                                 parent ? parent.lineHeight : n.fontSize * 1.2);
   if (style[@"font-size"] && !style[@"line-height"])
@@ -2092,6 +2169,16 @@ int32_t pcc_gui_document_text_rect(void *handle, int64_t index, uint32_t start, 
       CGFloat width = CTLineGetTypographicBounds(line, &ascent, &descent, NULL);
       CGFloat first = CTLineGetOffsetForStringIndex(line, a - range.location, NULL);
       CGFloat last = CTLineGetOffsetForStringIndex(line, b - range.location, NULL);
+      // Core Text treats the last cluster's tracking as trailing white
+      // space. The CSS range covers the full advance, including that gap.
+      if (fragment.length && b == NSMaxRange(range)) {
+        NSNumber *gap = [fragment attribute:(__bridge NSString *)kCTTrackingAttributeName
+                                   atIndex:fragment.length - 1 effectiveRange:nil];
+        if (gap && fabs(width - last - gap.doubleValue) < 0.001) {
+          last = width;
+          if (a == b) first = last;
+        }
+      }
       CFRelease(line);
       PCCDocumentLine lineBox = pcc_doc_line_metrics(y, owner.lineHeight, view.window.backingScaleFactor,
                                                      ascent, descent);
