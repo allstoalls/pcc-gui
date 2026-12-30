@@ -287,42 +287,94 @@ static NSString *pcc_doc_svg_aspect(NSData *encoded) {
 @property NSRange markedSelection;
 @property CGFloat sourceWidth, sourceHeight;
 @end
+// CSS matches 400..500 against faces up to 500, then lighter faces,
+// before trying heavier weights. AppKit's closest descriptor can instead
+// choose Bold for a Medium request in a family with just Regular and Bold.
+static CGFloat pcc_doc_weight_rank(CGFloat wanted, CGFloat found) {
+  if (wanted < NSFontWeightRegular)
+    return found <= wanted ? wanted - found : 4 + found - wanted;
+  if (wanted > NSFontWeightMedium)
+    return found >= wanted ? found - wanted : 4 + wanted - found;
+  if (found >= wanted && found <= NSFontWeightMedium) return found - wanted;
+  return found < wanted ? 4 + wanted - found : 8 + found - wanted;
+}
+static NSFont *pcc_doc_family(NSString *family, CGFloat size, NSFontWeight weight) {
+  NSFontManager *manager = NSFontManager.sharedFontManager;
+  NSFont *best = nil;
+  CGFloat rank = CGFLOAT_MAX;
+  for (NSArray *face in [manager availableMembersOfFontFamily:family]) {
+    if (face.count < 4 || ([face[3] unsignedIntegerValue] & NSItalicFontMask)) continue;
+    NSFont *candidate = [NSFont fontWithName:face[0] size:size];
+    if (!candidate || [candidate.familyName caseInsensitiveCompare:family] != NSOrderedSame) continue;
+    NSDictionary *traits = [candidate.fontDescriptor objectForKey:NSFontTraitsAttribute];
+    CGFloat priority = pcc_doc_weight_rank(weight, [traits[NSFontWeightTrait] doubleValue]);
+    if (priority < rank) { best = candidate; rank = priority; }
+    if (!rank) break;
+  }
+  return best;
+}
+static NSFont *pcc_doc_system_font(CGFloat size, CGFloat css, NSFontWeight weight) {
+  NSFont *base = [NSFont systemFontOfSize:size weight:weight];
+  // Preserve optical sizing and specify the CSS weight on variable system
+  // fonts. Native named instances need not have the same numeric weight.
+  if (css >= 1 && css <= 1000 && css != 400) {
+    NSDictionary *axes = CFBridgingRelease(CTFontCopyVariation((__bridge CTFontRef)base));
+    NSMutableDictionary *values = [axes mutableCopy] ?: [NSMutableDictionary dictionary];
+    values[@(0x77676874)] = @(css); // OpenType wght
+    NSFontDescriptor *descriptor = [base.fontDescriptor fontDescriptorByAddingAttributes:@{
+      (__bridge NSString *)kCTFontVariationAttribute:values
+    }];
+    return [NSFont fontWithDescriptor:descriptor size:size] ?: base;
+  }
+  return base;
+}
+// Resolve a CSS family list in order. An unavailable face must not
+// silently become the system font ahead of a later installed family.
 static NSFont *pcc_doc_font(PCCDocumentNode *n) {
   if (n.font) return n.font;
   CGFloat size = n.fontSize > 0 ? n.fontSize : 16;
-  NSString *family = n.style[@"font-family"] ?: @"";
-  NSString *first =
-      pcc_doc_trim([[family componentsSeparatedByString:@","] firstObject]);
-  first =
-      [first stringByTrimmingCharactersInSet:
-                 [NSCharacterSet characterSetWithCharactersInString:@"\"'"]];
-  CGFloat weight = [n.style[@"font-weight"] doubleValue];
-  if (!weight)
-    weight = 400;
+  CGFloat css = [n.style[@"font-weight"] doubleValue];
+  if (!css) css = [n.style[@"font-weight"] isEqual:@"bold"] ? 700 : 400;
+  NSFontWeight weight = css <= 300 ? NSFontWeightLight :
+      css >= 700 ? NSFontWeightBold : css >= 600 ? NSFontWeightSemibold :
+      css >= 500 ? NSFontWeightMedium : NSFontWeightRegular;
+  NSString *list = n.style[@"font-family"] ?: @"";
   NSFont *font = nil;
-  if (first.length && ![first hasPrefix:@"-"] && ![first isEqual:@"inherit"] &&
-      [[NSFontManager sharedFontManager].availableFontFamilies
-          containsObject:first]) {
-    NSFontDescriptor *descriptor =
-        [NSFontDescriptor fontDescriptorWithFontAttributes:@{
-          NSFontFamilyAttribute : first,
-          NSFontTraitsAttribute : @{
-            NSFontWeightTrait : @(weight <= 300   ? NSFontWeightLight
-                                  : weight >= 600 ? NSFontWeightSemibold
-                                  : weight >= 500 ? NSFontWeightMedium
-                                                  : NSFontWeightRegular)
-          }
-        }];
-    font = [NSFont fontWithDescriptor:descriptor size:size];
+  NSUInteger start = 0;
+  unichar quote = 0;
+  for (NSUInteger i = 0; i <= list.length; i++) {
+    unichar c = i < list.length ? [list characterAtIndex:i] : ',';
+    if (c == '\\') { ++i; continue; }
+    if (quote) { if (c == quote) quote = 0; continue; }
+    if (c == '"' || c == '\'') { quote = c; continue; }
+    if (c != ',') continue;
+    NSString *family = pcc_doc_trim([list substringWithRange:NSMakeRange(start, i - start)]);
+    start = i + 1;
+    family = [family stringByTrimmingCharactersInSet:
+              [NSCharacterSet characterSetWithCharactersInString:@"\"'"]];
+    if (!family.length) continue;
+    NSString *lower = family.lowercaseString;
+    if ([@[@"-apple-system", @"blinkmacsystemfont", @"system-ui", @"ui-sans-serif", @"sans-serif"]
+         containsObject:lower]) break;
+    if ([lower isEqual:@"ui-monospace"]) {
+      font = [NSFont monospacedSystemFontOfSize:size weight:weight];
+      break;
+    }
+    if ([lower isEqual:@"monospace"]) family = @"Menlo";
+    if ([lower isEqual:@"serif"]) family = @"Times";
+    NSString *selected = nil;
+    for (NSString *available in NSFontManager.sharedFontManager.availableFontFamilies) {
+      if ([available caseInsensitiveCompare:family] == NSOrderedSame) {
+        selected = available;
+        break;
+      }
+    }
+    if (!selected) continue;
+    font = pcc_doc_family(selected, size, weight);
+    if (font) break;
   }
-  if (!font)
-    font = [NSFont systemFontOfSize:size
-                             weight:weight <= 300   ? NSFontWeightLight
-                                    : weight >= 600 ? NSFontWeightSemibold
-                                    : weight >= 500 ? NSFontWeightMedium
-                                                    : NSFontWeightRegular];
-  n.font = font;
-  return font;
+  n.font = font ?: pcc_doc_system_font(size, css, weight);
+  return n.font;
 }
 static BOOL pcc_doc_inline(PCCDocumentNode *n) {
   NSString *tag = n.source[@"tag"], *display = n.style[@"display"];
@@ -414,6 +466,37 @@ static BOOL pcc_doc_out_of_flow(PCCDocumentNode *node) {
   NSString *position = node.style[@"position"];
   return [position isEqual:@"absolute"] || [position isEqual:@"fixed"];
 }
+static CGFloat pcc_doc_border(PCCDocumentNode *n, CGFloat width) {
+  NSString *style = n.style[@"border-style"];
+  if ([style isEqual:@"none"] || [style isEqual:@"hidden"]) return 0;
+  return MAX(0, pcc_doc_length(n.style[@"border-width"], width, n.fontSize, 0));
+}
+// A reserved vertical scrollbar reduces client width even when the
+// scrollport is empty. An author can hide it or size its pseudo-element.
+static CGFloat pcc_doc_gutter(PCCDocumentNode *n, CGFloat width) {
+  NSString *overflow = n.style[@"overflow-y"];
+  if (![@[@"auto", @"scroll", @"hidden"] containsObject:overflow ?: @""] ||
+      [n.style[@"scrollbar-width"] isEqual:@"none"] ||
+      [n.style[@"::-webkit-scrollbar/display"] isEqual:@"none"]) return 0;
+  if (![overflow isEqual:@"scroll"] &&
+      ![pcc_doc_words(n.style[@"scrollbar-gutter"]) containsObject:@"stable"]) return 0;
+  return MIN(width, MAX(0, pcc_doc_length(n.style[@"::-webkit-scrollbar/width"],
+                                         width, n.fontSize, 0)));
+}
+static CGFloat pcc_doc_leading_gutter(PCCDocumentNode *n, CGFloat width) {
+  return [pcc_doc_words(n.style[@"scrollbar-gutter"]) containsObject:@"both-edges"]
+      ? pcc_doc_gutter(n, width) : 0;
+}
+static CGFloat pcc_doc_gutters(PCCDocumentNode *n, CGFloat width) {
+  CGFloat end = pcc_doc_gutter(n, width);
+  return end ? end + pcc_doc_leading_gutter(n, width) : 0;
+}
+static CGFloat pcc_doc_radius(PCCDocumentNode *n) {
+  // Equal corner radii scale as a pair when either pair of arcs overlaps.
+  // Independent per-axis clamping would turn a capsule into an ellipse.
+  CGFloat r = pcc_doc_length(n.style[@"border-radius"], n.frame.size.width, n.fontSize, 0);
+  return MAX(0, MIN(r, MIN(n.frame.size.width, n.frame.size.height) / 2));
+}
 static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
   if (n.hidden)
     return NSZeroSize;
@@ -427,7 +510,9 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
           pb = pcc_doc_edge(n, @"padding", @"bottom", width);
   CGFloat w = 0, h = 0;
   CGFloat limit = pcc_doc_length(n.style[@"max-width"], width, n.fontSize, CGFLOAT_MAX);
-  CGFloat available = MAX(0, MIN(width, limit) - pl - pr);
+  CGFloat border = pcc_doc_border(n, width);
+  CGFloat reserved = pcc_doc_gutters(n, width);
+  CGFloat available = MAX(0, MIN(width, limit) - pl - pr - 2 * border - reserved);
   if ([n.source[@"tag"] isEqual:@"img"] || [n.source[@"tag"] isEqual:@"svg"]) {
     w = [n.source[@"attributes"][@"width"] doubleValue];
     h = [n.source[@"attributes"][@"height"] doubleValue];
@@ -461,12 +546,12 @@ static NSSize pcc_doc_measure(PCCDocumentNode *n, CGFloat width) {
       h = row ? MAX(h, height) : h + space + height;
     }
   }
-  w = MIN(limit, pcc_doc_length(n.style[@"width"], width, n.fontSize, w + pl + pr));
+  w = MIN(limit, pcc_doc_length(n.style[@"width"], width, n.fontSize, w + pl + pr + 2 * border + reserved));
   // Percentage heights cannot resolve against an indefinite containing
   // block during intrinsic sizing. Resolve them in the layout pass.
   NSString *height = n.style[@"height"];
-  h = [height hasSuffix:@"%"] ? h + pt + pb
-                               : pcc_doc_length(height, 0, n.fontSize, h + pt + pb);
+  h = [height hasSuffix:@"%"] ? h + pt + pb + 2 * border
+                               : pcc_doc_length(height, 0, n.fontSize, h + pt + pb + 2 * border);
   h = MAX(h, pcc_doc_length(n.style[@"min-height"], 0, n.fontSize, 0));
   h = MIN(h, pcc_doc_length(n.style[@"max-height"], 0, n.fontSize, CGFLOAT_MAX));
   n.measuredSize = NSMakeSize(MAX(0, w), MAX(0, h));
@@ -479,9 +564,13 @@ static NSRect pcc_doc_inner(PCCDocumentNode *n) {
           pr = pcc_doc_edge(n, @"padding", @"right", n.frame.size.width),
           pt = pcc_doc_edge(n, @"padding", @"top", n.frame.size.width),
           pb = pcc_doc_edge(n, @"padding", @"bottom", n.frame.size.width);
-  return NSMakeRect(n.frame.origin.x + pl - n.scroll.x, n.frame.origin.y + pt - n.scroll.y,
-                    MAX(0, n.frame.size.width - pl - pr),
-                    MAX(0, n.frame.size.height - pt - pb));
+  CGFloat border = pcc_doc_border(n, n.frame.size.width);
+  CGFloat gutter = pcc_doc_gutter(n, n.frame.size.width);
+  CGFloat leading = gutter ? pcc_doc_leading_gutter(n, n.frame.size.width) : 0;
+  return NSMakeRect(n.frame.origin.x + pl + border + leading - n.scroll.x,
+                    n.frame.origin.y + pt + border - n.scroll.y,
+                    MAX(0, n.frame.size.width - pl - pr - 2 * border - leading - gutter),
+                    MAX(0, n.frame.size.height - pt - pb - 2 * border));
 }
 // Resolve explicit fixed and fractional tracks, including minmax(0, 1fr).
 // Keep one start coordinate per grid line so adjacent tracks share edges.
@@ -642,7 +731,11 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
           [bases[i] doubleValue] +
           (grow > 0 ? MAX(0, axis - fixed) * [grows[i] doubleValue] / grow : 0);
       NSSize natural = pcc_doc_measure(c, box.size.width);
-      BOOL center = [(c.style[@"align-self"] ?: n.style[@"align-items"]) isEqual:@"center"];
+      NSString *align = c.style[@"align-self"];
+      if (!align || [align isEqual:@"auto"]) align = n.style[@"align-items"];
+      BOOL stretch = !align || [align isEqual:@"normal"] || [align isEqual:@"stretch"];
+      BOOL center = [align isEqual:@"center"];
+      BOOL atEnd = [@[@"end", @"flex-end", @"self-end"] containsObject:align ?: @""];
       offset += [c.style[start] isEqual:@"auto"] ? margin :
                 pcc_doc_length(c.style[start], box.size.width, c.fontSize, 0);
       CGFloat before = pcc_doc_length(c.style[near], box.size.width, c.fontSize, 0);
@@ -651,10 +744,10 @@ static void pcc_doc_layout(PCCDocumentNode *n, NSRect frame) {
       CGFloat available = MAX(0, cross - before - after);
       CGFloat cs = pcc_doc_length(
           c.style[column ? @"width" : @"height"], cross, c.fontSize,
-          center ? (column ? natural.width : natural.height) : available);
+          stretch ? available : (column ? natural.width : natural.height));
       cs = MIN(cs, pcc_doc_length(c.style[column ? @"max-width" : @"max-height"],
                                   cross, c.fontSize, CGFLOAT_MAX));
-      CGFloat shift = before + (center ? (available - cs) / 2 : 0);
+      CGFloat shift = before + (center ? (available - cs) / 2 : atEnd ? available - cs : 0);
       NSRect child = column ? NSMakeRect(box.origin.x + shift, box.origin.y + offset, cs, size)
                             : NSMakeRect(box.origin.x + offset, box.origin.y + shift, size, cs);
       pcc_doc_layout(c, child);
@@ -691,8 +784,8 @@ static BOOL pcc_doc_clips(PCCDocumentNode *node, BOOL horizontal) {
 }
 static NSSize pcc_doc_scroll_area(PCCDocumentNode *node) {
   NSRect frame = node.frame;
-  CGFloat border = pcc_doc_length(node.style[@"border-width"], frame.size.width, node.fontSize, 0);
-  CGFloat width = MAX(0, frame.size.width - 2 * border);
+  CGFloat border = pcc_doc_border(node, frame.size.width);
+  CGFloat width = MAX(0, frame.size.width - 2 * border - pcc_doc_gutters(node, frame.size.width));
   CGFloat height = MAX(0, frame.size.height - 2 * border);
   CGFloat lastX = 0, lastY = 0;
   if (pcc_doc_textbox(node)) {
@@ -722,7 +815,8 @@ static NSSize pcc_doc_scroll_area(PCCDocumentNode *node) {
   }
   if (lastX != 0)
     width = MAX(width, lastX + node.scroll.x - NSMinX(frame) +
-                pcc_doc_edge(node, @"padding", @"right", frame.size.width) - border);
+                pcc_doc_edge(node, @"padding", @"right", frame.size.width) - border -
+                pcc_doc_leading_gutter(node, frame.size.width));
   if (lastY != 0)
     height = MAX(height, lastY + node.scroll.y - NSMinY(frame) +
                  pcc_doc_edge(node, @"padding", @"bottom", frame.size.width) - border);
@@ -734,10 +828,11 @@ static BOOL pcc_doc_scroll(PCCDocumentNode *node, NSPoint requested, double *res
     return NO;
   }
   NSSize area = pcc_doc_scroll_area(node);
-  CGFloat border = pcc_doc_length(node.style[@"border-width"], node.frame.size.width, node.fontSize, 0);
+  CGFloat border = pcc_doc_border(node, node.frame.size.width);
   NSPoint next = NSZeroPoint;
   if (pcc_doc_clips(node, YES) && ![node.style[@"overflow-x"] isEqual:@"clip"])
-    next.x = MAX(0, MIN(requested.x, area.width - node.frame.size.width + 2 * border));
+    next.x = MAX(0, MIN(requested.x, area.width - node.frame.size.width + 2 * border +
+                        pcc_doc_gutters(node, node.frame.size.width)));
   if (pcc_doc_clips(node, NO) && ![node.style[@"overflow-y"] isEqual:@"clip"])
     next.y = MAX(0, MIN(requested.y, area.height - node.frame.size.height + 2 * border));
   if (result) {
@@ -792,12 +887,18 @@ static NSDictionary *pcc_doc_cascade(PCCDocumentNode *n, PCCDocumentNode *parent
   for (NSNumber *index in indices)
     [rows addObject:original[index.unsignedIntegerValue]];
   for (NSDictionary *row in rows)
-    if ([row[@"name"] hasPrefix:@"--"])
+    if (!row[@"pseudo"] && [row[@"name"] hasPrefix:@"--"])
       style[row[@"name"]] = row[@"value"];
   for (NSDictionary *row in rows) {
     NSString *name = row[@"name"];
     if ([name hasPrefix:@"--"]) continue;
     NSString *value = pcc_doc_resolve(row[@"value"], style, 0);
+    if (row[@"pseudo"]) {
+      if ([row[@"pseudo"] isEqual:@"::-webkit-scrollbar"] &&
+          ([name isEqual:@"width"] || [name isEqual:@"display"]))
+        style[[@"::-webkit-scrollbar/" stringByAppendingString:name]] = value;
+      continue;
+    }
     if ([name isEqual:@"overflow"]) {
       NSArray<NSString *> *axes = pcc_doc_words(value);
       if (axes.count == 1 || axes.count == 2) {
@@ -1054,8 +1155,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
   if (n.hidden || pcc_doc_fully_clipped(n) || NSIsEmptyRect(n.frame))
     return;
   [NSGraphicsContext saveGraphicsState];
-  CGFloat radius = pcc_doc_length(n.style[@"border-radius"], n.frame.size.width,
-                                  n.fontSize, 0);
+  CGFloat radius = pcc_doc_radius(n);
   NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:n.frame
                                                         xRadius:radius
                                                         yRadius:radius];
@@ -1066,8 +1166,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
     [[background colorWithAlphaComponent:background.alphaComponent * n.opacity] setFill];
     [shape fill];
   }
-  CGFloat border = pcc_doc_length(n.style[@"border-width"], n.frame.size.width,
-                                  n.fontSize, 0);
+  CGFloat border = pcc_doc_border(n, n.frame.size.width);
   if (border > 0 && !n.invisible) {
     NSColor *color = pcc_doc_color(n.style[@"border-color"] ?: @"transparent");
     [[color colorWithAlphaComponent:color.alphaComponent * n.opacity]
@@ -1367,6 +1466,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
       for (NSDictionary *row in n.source[@"styles"]) {
         if (![row isKindOfClass:NSDictionary.class] ||
             ![row[@"name"] isKindOfClass:NSString.class] ||
+            (row[@"pseudo"] && ![row[@"pseudo"] isKindOfClass:NSString.class]) ||
             ![row[@"value"] isKindOfClass:NSString.class])
           return 3;
         for (NSString *key in @[ @"important", @"ids", @"classes", @"types" ])
@@ -1670,6 +1770,52 @@ static int32_t pcc_doc_visible_region(void *handle, int64_t index, BOOL text) {
   }
   return 0;
 }
+// Optional diagnostic for a committed frame. Report measured, visible
+// principal boxes. No document text, input, CSS selectors or URLs are copied.
+static NSArray *pcc_doc_color_channels(NSString *source) {
+  NSColor *color = [pcc_doc_color(source) colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+  return @[@(lround(color.redComponent * 255)), @(lround(color.greenComponent * 255)),
+           @(lround(color.blueComponent * 255)), @(lround(color.alphaComponent * 255))];
+}
+NSDictionary *pcc_gui_document_layout_observation(void *handle) {
+  if (!pcc_doc_known(handle)) return nil;
+  NSWindow *window = (__bridge NSWindow *)handle;
+  PCCDocumentView *view = objc_getAssociatedObject(window, &pcc_doc_key);
+  if (!view) return nil;
+  NSMutableArray *rows = [NSMutableArray array];
+  for (PCCDocumentNode *node in view.nodes) {
+    if (!node.hasLayout || NSIsEmptyRect(node.frame) || node.hidden || node.invisible ||
+        ![node.source[@"tag"] length]) continue;
+    NSRect frame = node.frame;
+    NSMutableOrderedSet *fonts = [NSMutableOrderedSet orderedSet];
+    if (pcc_doc_textbox(node)) {
+      NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
+      pcc_doc_runs(node, text);
+      if (text.length) {
+        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)text);
+        for (id item in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
+          NSDictionary *attrs = (__bridge NSDictionary *)CTRunGetAttributes((__bridge CTRunRef)item);
+          CTFontRef font = (__bridge CTFontRef)attrs[NSFontAttributeName];
+          if (font) [fonts addObject:CFBridgingRelease(CTFontCopyPostScriptName(font))];
+        }
+        CFRelease(line);
+      }
+    }
+    [rows addObject:@{
+      @"index":node.source[@"index"], @"x":@(NSMinX(frame)), @"y":@(NSMinY(frame)),
+      @"width":@(NSWidth(frame)), @"height":@(NSHeight(frame)), @"fonts":fonts.array,
+      @"clientWidth":@(MAX(0, NSWidth(frame) - 2 * pcc_doc_border(node, NSWidth(frame)) -
+                                 pcc_doc_gutters(node, NSWidth(frame)))),
+      @"fontSize":@(node.fontSize), @"lineHeight":@(node.lineHeight), @"opacity":@(node.opacity),
+      @"borderWidth":@(pcc_doc_border(node, NSWidth(frame))), @"radius":@(pcc_doc_radius(node)),
+      @"color":pcc_doc_color_channels(node.style[@"color"] ?: @"black"),
+      @"background":pcc_doc_color_channels(node.style[@"background-color"] ?: node.style[@"background"]),
+      @"borderColor":pcc_doc_color_channels(node.style[@"border-color"] ?: @"transparent")
+    }];
+  }
+  return @{@"width":@(NSWidth(view.bounds)), @"height":@(NSHeight(view.bounds)),
+           @"scale":@(window.backingScaleFactor), @"nodes":rows};
+}
 int32_t pcc_gui_document_visible_text(void *handle, int64_t index) {
   return pcc_doc_visible_region(handle, index, YES);
 }
@@ -1691,8 +1837,8 @@ int32_t pcc_gui_document_measure(void *handle, int64_t index, PCCDocumentBox *bo
   box->top = pcc_doc_edge(node, @"padding", @"top", r[2]);
   box->right = pcc_doc_edge(node, @"padding", @"right", r[2]);
   box->bottom = pcc_doc_edge(node, @"padding", @"bottom", r[2]);
-  CGFloat border = pcc_doc_length(node.style[@"border-width"], r[2], node.fontSize, 0);
-  box->client_width = MAX(0, r[2] - 2 * border);
+  CGFloat border = pcc_doc_border(node, r[2]);
+  box->client_width = MAX(0, r[2] - 2 * border - pcc_doc_gutters(node, r[2]));
   box->client_height = MAX(0, r[3] - 2 * border);
   box->content_width = MAX(0, box->client_width - box->left - box->right);
   box->content_height = MAX(0, box->client_height - box->top - box->bottom);

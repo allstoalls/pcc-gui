@@ -33,6 +33,12 @@ The events receipt records the first input handoff, its frame generation
 and the time each step completed, in seconds from renderer launch. See
 [the window exercise](tests/test_document_events.py) for a complete example.
 
+Pass `--observe-layout` with `--once` and `--receipt` to write a companion
+`.layout.json` for each measured document. It lists principal boxes by
+node index, actual Core Text font names, backing scale and resolved color,
+opacity and corner metrics. The report omits text. The regular frame
+receipt and capture can contain the document itself. Use isolated test data.
+
 Linux business logic can exercise the same renderer protocol without a window.
 A native Linux document window still needs a platform provider and real
 display/input qualification. The `pcc_gui` Python package itself uses PCC

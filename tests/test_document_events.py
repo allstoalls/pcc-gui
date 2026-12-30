@@ -100,7 +100,7 @@ assert event(4,-1)==(6,0,'')
     ]))
     receipt = tmp_path / 'receipt'
     command = [app / 'Contents/MacOS/Document', '--once',
-               '--receipt', receipt, '--exercise-events', events, '--capture', tmp_path / 'display.png']
+               '--receipt', receipt, '--exercise-events', events, '--capture', tmp_path / 'display.png', '--observe-layout']
     invalid = subprocess.run([command[0], '--background-exercise'], timeout=10, capture_output=True)
     assert invalid.returncode == 2
     result = subprocess.run([*command, '--background-exercise'], timeout=25, capture_output=True)
@@ -112,6 +112,10 @@ assert event(4,-1)==(6,0,'')
     assert len(times) == 7 and sorted(times) == times and 0 <= first <= times[0]
     assert result == dict(
         generation=4, focused_node=-1, events=5, steps=7, interactive=True, closed=True)
+    metrics = json.loads((tmp_path / 'receipt.3.layout.json').read_bytes())
+    assert (metrics['width'],metrics['height']) == (400,300)
+    assert any(n['index']==1 and n['width']==200 and n['fonts'] for n in metrics['nodes'])
+    assert 'Applied' not in json.dumps(metrics)
     ready = json.loads((tmp_path / 'receipt.3').read_bytes())
     assert ready['interactive_application']
     assert (ready['width'], ready['height'], ready['document_status']) == (400, 300, '')

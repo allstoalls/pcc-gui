@@ -308,6 +308,59 @@ int main(void) {
       [view mouseUp:mouse(NSEventTypeLeftMouseUp,point)];
       CHECK(pcc_gui_document_take_click(window) == ([visibility isEqual:@"visible"] ? 2 : -1));
     }
+    // A non-stretching flex item uses its own line box and border. Missing
+    // families must fall through, including a quoted name containing a comma.
+    NSMutableDictionary *label = [node(3, 2, @"", @[], @[]) mutableCopy];
+    label[@"name"] = @"#text";
+    label[@"text"] = @"Reference";
+    for (NSString *alignment in @[@"flex-start", @"flex-end", @"center", @"stretch"]) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"display", @"flex"), rule(@"height", @"64px")]),
+        node(2, 1, @"span", @[@3], @[rule(@"align-self", alignment), rule(@"margin-top", @"4px"),
+              rule(@"font-family", @"'Uninstalled, test font', Menlo, serif"), rule(@"font-weight", @"500"),
+              rule(@"font-size", @"14px"), rule(@"line-height", @"22px"), rule(@"padding", @"3px 6px"),
+              rule(@"border", @"0.5px solid #33445580"), rule(@"border-radius", @"500px")]),
+        label
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      CHECK(pcc_gui_document_rect(window, 2, box) == 0);
+      CGFloat height = [alignment isEqual:@"stretch"] ? 60 : 29;
+      CGFloat top = [alignment isEqual:@"flex-end"] ? 35 : [alignment isEqual:@"center"] ? 19.5 : 4;
+      CHECK(box[3] == height && box[1] == top);
+      NSFont *regular = [NSFont fontWithName:@"Menlo-Regular" size:14];
+      CHECK(regular && fabs(box[2] - (13 + [@"Reference" sizeWithAttributes:@{NSFontAttributeName:regular}].width)) < .01);
+      NSDictionary *result = pcc_gui_document_layout_observation(window);
+      NSDictionary *details = [result[@"nodes"] lastObject];
+      CHECK([details[@"index"] integerValue] == 2);
+      CHECK([details[@"fonts"] isEqual:@[@"Menlo-Regular"]]);
+      CHECK([details[@"radius"] doubleValue] == height / 2);
+      CHECK([details[@"borderWidth"] doubleValue] == .5);
+      CHECK([details[@"borderColor"] isEqual:(@[@51,@68,@85,@128])]);
+    }
+    // A stable author scrollbar occupies client width without increasing
+    // the outer width. Its pseudo-element style cannot leak onto the host.
+    for (int pass = 0; pass < 4; ++pass) {
+      NSMutableDictionary *bar = [rule(@"width", @"var(--thickness)") mutableCopy];
+      bar[@"pseudo"] = @"::-webkit-scrollbar";
+      NSMutableDictionary *display = [rule(@"display", pass == 2 ? @"none" : @"block") mutableCopy];
+      display[@"pseudo"] = @"::-webkit-scrollbar";
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"section", @[@2], @[rule(@"width", @"160px"), rule(@"height", @"90px"),
+            rule(@"overflow", @"auto"), rule(@"--thickness", @"7px"), bar, display,
+            rule(@"scrollbar-gutter", pass == 1 ? @"stable both-edges" : pass == 3 ? @"auto" : @"stable")]),
+        node(2, 1, @"div", @[], @[rule(@"width",@"100%"),rule(@"height",@"25px")])
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      PCCDocumentBox measured;
+      CHECK(pcc_gui_document_measure(window, 1, &measured) == 0 && measured.width == 160);
+      CHECK(measured.client_width == (pass == 1 ? 146 : pass == 0 ? 153 : 160));
+      CHECK(pcc_gui_document_rect(window, 2, box) == 0);
+      CHECK(box[0] == (pass == 1 ? 7 : 0) && box[2] == measured.client_width);
+    }
     pcc_gui_metal_window_close(window);
     CHECK(pcc_gui_metal_window_is_closed(window) == 1);
     CHECK(pcc_gui_document_node_count(window) == -1);

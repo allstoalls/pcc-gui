@@ -51,4 +51,9 @@ typedef struct {
 } PCCDocumentBox;
 int32_t pcc_gui_document_measure(void *window, int64_t node, PCCDocumentBox *box);
 int64_t pcc_gui_document_node_count(void *window);
+#ifdef __OBJC__
+@class NSDictionary;
+/* Geometry and resolved type and paint data for the last AppKit document. */
+NSDictionary *pcc_gui_document_layout_observation(void *window);
+#endif
 #endif

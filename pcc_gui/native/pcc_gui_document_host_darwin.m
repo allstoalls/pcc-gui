@@ -138,7 +138,7 @@ int main(int argc, const char **argv) {
     BOOL layout = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentLayout"] boolValue];
     BOOL events = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentEvents"] boolValue];
     NSString *actions = nil;
-    BOOL once = NO, backgroundExercise = NO;
+    BOOL once = NO, backgroundExercise = NO, observeLayout = NO;
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     int64_t requestedWidth = [info[@"PCCDocumentWidth"] longLongValue] ?: 600;
     int64_t requestedHeight = [info[@"PCCDocumentHeight"] longLongValue] ?: 700;
@@ -165,6 +165,8 @@ int main(int argc, const char **argv) {
         events = YES;
       else if (strcmp(argv[i], "--exercise-events") == 0 && i + 1 < argc)
         actions = [NSString stringWithUTF8String:argv[++i]];
+      else if (strcmp(argv[i], "--observe-layout") == 0)
+        observeLayout = YES;
       else if (strcmp(argv[i], "--background-exercise") == 0)
         backgroundExercise = YES;
       else if (strcmp(argv[i], "--once") == 0)
@@ -172,6 +174,7 @@ int main(int argc, const char **argv) {
     }
     if (requestedWidth < 1 || requestedHeight < 1 ||
         requestedWidth > 8192 || requestedHeight > 8192) return 2;
+    if (observeLayout && (!once || !receipt)) return 2;
     if (layout && (clicks || snapshot)) return 2;
     if ((events && !layout) || (actions && (!events || !once))) return 2;
     if (backgroundExercise && (!once || !actions)) return 2;
@@ -492,6 +495,14 @@ int main(int argc, const char **argv) {
           pcc_gui_metal_window_capture(handle,
                                        frameCapture.fileSystemRepresentation);
         if (receipt) {
+          if (observeLayout) {
+            NSDictionary *metrics = pcc_gui_document_layout_observation(handle);
+            NSData *report = metrics ? [NSJSONSerialization dataWithJSONObject:metrics options:0 error:nil] : nil;
+            if (![report writeToFile:[frameReceipt stringByAppendingString:@".layout.json"] atomically:YES]) {
+              rendererFailed = YES;
+              break;
+            }
+          }
           [frame writeToFile:[frameReceipt stringByAppendingString:@".frame.json"]
                   atomically:YES];
           NSDictionary *data = [NSJSONSerialization JSONObjectWithData:frame
