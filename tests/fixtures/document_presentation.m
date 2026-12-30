@@ -258,6 +258,53 @@ int main(void) {
       CHECK(pass == 2 ? ink.blueComponent > ink.redComponent + .5
                       : ink.redComponent > ink.blueComponent + .5);
     }
+    // CSS transforms affect the outer SVG, even when a reused local symbol
+    // supplies its content. Negative scales reflect around the viewport center.
+    for (NSString *transform in @[@"none", @"scaleX(-1)", @"scale(-1, 1) scaleY(-1)", @"scaleX(50%)"]) {
+      NSMutableDictionary *svg = [node(2, 1, @"svg", @[@3], @[
+        rule(@"width", @"80px"), rule(@"height", @"40px"), rule(@"transform", transform),
+        rule(@"transform-origin", [transform isEqual:@"scaleX(50%)"] ? @"right center" : @"center")]) mutableCopy];
+      NSMutableDictionary *use = [node(3, 2, @"use", @[], @[]) mutableCopy];
+      use[@"attributes"] = @{@"href":@"#shape"};
+      NSMutableDictionary *symbol = [node(4, 0, @"symbol", @[@5], @[rule(@"display", @"none")]) mutableCopy];
+      symbol[@"attributes"] = @{@"id":@"shape", @"viewBox":@"0 0 80 40"};
+      NSMutableDictionary *path = [node(5, 4, @"path", @[], @[]) mutableCopy];
+      path[@"attributes"] = @{@"d":@"M0 0H30V40H0Z", @"fill":@"#ff0000"};
+      form[@"nodes"] = @[node(0, -1, @"", @[@1,@4], @[]),
+          node(1, 0, @"div", @[@2], @[rule(@"height", @"100%"), rule(@"display", @"grid"),
+          rule(@"place-items", @"center"), rule(@"background", @"white")]), svg,use,symbol,path];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      PCCDocumentBox dimensions;
+      CHECK(pcc_gui_document_measure(window, 2, &dimensions) == 0);
+      CHECK(dimensions.client_width == 80 && dimensions.height == 40);
+      [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+      if ([transform isEqual:@"scaleX(50%)"]) {
+        CHECK(dimensions.x == 150 && dimensions.width == 40);
+        CHECK(sample(155).redComponent > sample(155).greenComponent + .5 && sample(125).greenComponent > .95);
+      } else {
+        CHECK(dimensions.x == 110 && dimensions.width == 80);
+        BOOL reflected = ![transform isEqual:@"none"];
+        CHECK((sample(125).redComponent > sample(125).greenComponent + .5) == !reflected);
+        CHECK((sample(175).redComponent > sample(175).greenComponent + .5) == reflected);
+      }
+    }
+    // A non-scaling stroke keeps its specified width under a smaller viewBox.
+    for (NSString *effect in @[@"none", @"non-scaling-stroke"]) {
+      NSMutableDictionary *svg = [node(2, 1, @"svg", @[@3],
+          @[rule(@"width", @"40px"), rule(@"height", @"20px")]) mutableCopy];
+      svg[@"attributes"] = @{@"viewBox":@"0 0 80 40", @"stroke-width":@"6"};
+      NSMutableDictionary *path = [node(3, 2, @"path", @[], @[]) mutableCopy];
+      path[@"attributes"] = @{@"d":@"M40 0V40", @"stroke":@"#ff0000", @"vector-effect":effect};
+      form[@"nodes"] = @[node(0, -1, @"", @[@1], @[]),
+          node(1, 0, @"div", @[@2], @[rule(@"height", @"100%"), rule(@"display", @"grid"),
+          rule(@"place-items", @"center"), rule(@"background", @"white")]), svg, path];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+      CHECK(sample(150).redComponent > sample(150).greenComponent + .5);
+      CHECK((sample(147.5).redComponent > sample(147.5).greenComponent + .5) == [effect isEqual:@"non-scaling-stroke"]);
+    }
     NSMutableDictionary *textNode = [node(2, 1, @"", @[], @[]) mutableCopy];
     textNode[@"name"] = @"#text";
     textNode[@"text"] = @"first\nsecond";

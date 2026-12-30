@@ -58,6 +58,14 @@ Moving a live document between displays recomputes its line and border
 geometry. A positive border narrower than a device pixel occupies one
 device pixel. Larger widths round down to whole device pixels.
 
+An outer SVG accepts CSS `scale()`, `scaleX()` and `scaleY()` transforms.
+For example, a centered `scaleX(-1)` reflects a local symbol without changing
+the layout of neighboring elements. The layout report exposes the scale
+matrix in `svgTransform`. An empty matrix on an SVG signals an unsupported
+transform. Uniform viewBox scaling preserves numeric non-scaling stroke
+widths. Nested transform attributes and non-uniform zoom require separate
+stroke handling.
+
 Linux business logic can exercise the same renderer protocol without a window.
 A native Linux document window still needs a platform provider and real
 display/input qualification. The `pcc_gui` Python package itself uses PCC

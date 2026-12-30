@@ -217,6 +217,8 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSSize measuredSize;
 @property BOOL hidden, invisible, hasEditor;
 @property NSImage *vector;
+@property BOOL svgTransformKnown;
+@property NSSize svgScale;
 @property CGFloat fontSize, lineHeight, opacity, ownOpacity;
 @end
 @implementation PCCDocumentNode
@@ -971,6 +973,74 @@ static NSDictionary *pcc_doc_cascade(PCCDocumentNode *n, PCCDocumentNode *parent
   }
   return style;
 }
+// CSS on an outer SVG scales its painted viewport, including an expanded
+// local symbol. Keep that mapping separate from SVG transform attributes
+// and the intrinsic dimensions supplied to the layout algorithm.
+static BOOL pcc_doc_scale_factor(NSString *value, CGFloat *result) {
+  NSScanner *scan = [NSScanner scannerWithString:pcc_doc_trim(value)];
+  double parsed;
+  if (![scan scanDouble:&parsed] || !isfinite(parsed)) return NO;
+  if ([scan scanString:@"%" intoString:nil]) parsed /= 100;
+  if (!scan.isAtEnd) return NO;
+  *result = parsed;
+  return YES;
+}
+static BOOL pcc_doc_svg_scale(NSString *source, NSSize *mapping) {
+  *mapping = NSMakeSize(1, 1);
+  if (!source.length || [source isEqual:@"none"]) return YES;
+  CGFloat x = 1, y = 1;
+  for (NSString *part in pcc_doc_words(source.lowercaseString)) {
+    NSRange start = [part rangeOfString:@"("];
+    if (start.location == NSNotFound || ![part hasSuffix:@")"]) return NO;
+    NSString *name = [part substringToIndex:start.location];
+    NSArray<NSString *> *args = [[part substringWithRange:
+      NSMakeRange(start.location + 1, part.length - start.location - 2)] componentsSeparatedByString:@","];
+    CGFloat a, b;
+    if (!pcc_doc_scale_factor(args[0], &a)) return NO;
+    if ([name isEqual:@"scale"] && args.count <= 2) {
+      b = a;
+      if (args.count == 2 && !pcc_doc_scale_factor(args[1], &b)) return NO;
+      x *= a;
+      y *= b;
+    } else if ([name isEqual:@"scalex"] && args.count == 1) x *= a;
+    else if ([name isEqual:@"scaley"] && args.count == 1) y *= a;
+    else return NO;
+    if (!isfinite(x) || !isfinite(y)) return NO;
+  }
+  *mapping = NSMakeSize(x, y);
+  return YES;
+}
+static CGFloat pcc_doc_origin(NSString *value, CGFloat basis, CGFloat font) {
+  if (!value.length || [value isEqual:@"center"]) return basis / 2;
+  if ([value isEqual:@"left"] || [value isEqual:@"top"]) return 0;
+  if ([value isEqual:@"right"] || [value isEqual:@"bottom"]) return basis;
+  return pcc_doc_length(value, basis, font, basis / 2);
+}
+static CGAffineTransform pcc_doc_svg_transform(PCCDocumentNode *node) {
+  NSSize scale = node.svgScale;
+  if (!node.svgTransformKnown || (scale.width == 1 && scale.height == 1))
+    return CGAffineTransformIdentity;
+  NSArray<NSString *> *origin = pcc_doc_words(node.style[@"transform-origin"] ?: @"center");
+  NSString *x = origin.firstObject, *y = origin.count > 1 ? origin[1] : nil;
+  if ([x isEqual:@"top"] || [x isEqual:@"bottom"] || [y isEqual:@"left"] || [y isEqual:@"right"]) {
+    NSString *swap = x;
+    x = y;
+    y = swap;
+  }
+  NSRect frame = node.frame;
+  CGFloat tx = NSMinX(frame) + pcc_doc_origin(x, NSWidth(frame), node.fontSize);
+  CGFloat ty = NSMinY(frame) + pcc_doc_origin(y, NSHeight(frame), node.fontSize);
+  return CGAffineTransformMake(scale.width, 0, 0, scale.height,
+                                tx * (1 - scale.width), ty * (1 - scale.height));
+}
+static CGFloat pcc_doc_vector_edge(CGFloat position, CGFloat scale) {
+  // Snap to a whole device pixel after quantizing the layout coordinate.
+  return round(round(position * scale * 64) / 64) / scale;
+}
+static NSRect pcc_doc_painted_frame(PCCDocumentNode *node) {
+  if (!node.svgTransformKnown) return node.frame;
+  return CGRectApplyAffineTransform(node.frame, pcc_doc_svg_transform(node));
+}
 static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
                            NSUInteger depth, NSArray<PCCDocumentNode *> *previous) {
   if (depth > 128) {
@@ -994,6 +1064,11 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
   }
   NSDictionary *style = n.style;
   NSString *tag = n.source[@"tag"];
+  if ([tag isEqual:@"svg"]) {
+    NSSize mapping;
+    n.svgTransformKnown = pcc_doc_svg_scale(style[@"transform"], &mapping);
+    n.svgScale = mapping;
+  }
   n.invisible = [style[@"visibility"] isEqual:@"hidden"] || [style[@"visibility"] isEqual:@"collapse"];
   n.hidden = parent.hidden || [style[@"display"] isEqual:@"none"] ||
              (n.source[@"attributes"][@"hidden"] && !style[@"display"]) ||
@@ -1024,16 +1099,50 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
 }
 // Serialize geometric elements only. Local use references expand to the
 // matching symbol without passing URLs or arbitrary markup to the decoder.
+// A uniform viewport transform changes path geometry, but an explicitly
+// non-scaling stroke stays in CSS pixels. For non-uniform scales or nested
+// transform attributes, a scalar width cannot represent the full mapping.
+static CGFloat pcc_doc_viewbox_scale(PCCDocumentNode *box, PCCDocumentNode *source) {
+  if (!box.svgTransformKnown || fabs(box.svgScale.width) != fabs(box.svgScale.height)) return NAN;
+  CGFloat scale = fabs(box.svgScale.width);
+  NSString *value = source.source[@"attributes"][@"viewBox"];
+  if (!value.length) return scale;
+  NSArray *parts = pcc_doc_words([value stringByReplacingOccurrencesOfString:@"," withString:@" "]);
+  if (parts.count != 4) return NAN;
+  CGFloat w = [parts[2] doubleValue], h = [parts[3] doubleValue];
+  if (!(w > 0 && h > 0)) return NAN;
+  CGFloat x = box.frame.size.width / w, y = box.frame.size.height / h;
+  NSString *aspect = source.source[@"attributes"][@"preserveAspectRatio"];
+  if ([aspect hasPrefix:@"none"] && x != y) return NAN;
+  return scale * ([aspect containsString:@"slice"] ? MAX(x, y) : MIN(x, y));
+}
 static NSXMLElement *pcc_doc_vector_element(PCCDocumentNode *n, NSString *tag,
-                                             NSString *color, NSUInteger depth) {
+                                             NSString *color, NSUInteger depth,
+                                             CGFloat scale, CGFloat strokeWidth) {
   if (depth > 32) return nil;
+  NSDictionary *attributes = n.source[@"attributes"];
+  if (attributes[@"transform"]) scale = NAN;
+  NSString *stroke = attributes[@"stroke-width"];
+  if (stroke) {
+    NSScanner *scan = [NSScanner scannerWithString:stroke];
+    double v;
+    BOOL numeric = [scan scanDouble:&v];
+    [scan scanString:@"px" intoString:nil];
+    strokeWidth = numeric && scan.isAtEnd && v >= 0 ? v : NAN;
+  }
+  BOOL fixed = scale > 0 && isfinite(strokeWidth / scale) &&
+      [attributes[@"vector-effect"] isEqual:@"non-scaling-stroke"];
   NSXMLElement *element = [[NSXMLElement alloc] initWithName:tag];
-  for (NSString *key in @[@"viewBox", @"width", @"height", @"d", @"x", @"y",
+  if (fixed)
+    [element addAttribute:[NSXMLNode attributeWithName:@"stroke-width"
+                                          stringValue:@(strokeWidth / scale).stringValue]];
+  for (NSString *key in @[@"viewBox", @"preserveAspectRatio", @"width", @"height", @"d", @"x", @"y",
                           @"x1", @"y1", @"x2", @"y2", @"cx", @"cy", @"r",
                           @"rx", @"ry", @"points", @"fill", @"stroke", @"opacity",
                           @"fill-rule", @"stroke-width", @"stroke-linecap",
                           @"stroke-linejoin", @"vector-effect", @"transform"]) {
-    NSString *value = n.source[@"attributes"][key];
+    if (fixed && ([key isEqual:@"stroke-width"] || [key isEqual:@"vector-effect"])) continue;
+    NSString *value = attributes[key];
     if (!value) continue;
     if ([value isEqual:@"currentColor"]) value = color;
     if ([key isEqual:@"fill"] || [key isEqual:@"stroke"]) {
@@ -1046,7 +1155,7 @@ static NSXMLElement *pcc_doc_vector_element(PCCDocumentNode *n, NSString *tag,
     NSString *name = child.source[@"tag"];
     if (![@[@"g", @"path", @"rect", @"circle", @"ellipse", @"line", @"polygon",
             @"polyline"] containsObject:name]) continue;
-    NSXMLElement *part = pcc_doc_vector_element(child, name, color, depth+1);
+    NSXMLElement *part = pcc_doc_vector_element(child, name, color, depth+1, scale, strokeWidth);
     if (!part) return nil;
     [element addChild:part];
   }
@@ -1075,7 +1184,8 @@ static void pcc_doc_vectors(NSArray<PCCDocumentNode *> *nodes,
       source = symbols[[href substringFromIndex:1]];
       if (!source) continue;
     }
-    NSXMLElement *svg = pcc_doc_vector_element(source, @"svg", color, 0);
+    NSXMLElement *svg = pcc_doc_vector_element(source, @"svg", color, 0,
+                                                 pcc_doc_viewbox_scale(n, source), 1);
     if (!svg || !svg.childCount) continue;
     [svg addAttribute:[NSXMLNode attributeWithName:@"xmlns" stringValue:@"http://www.w3.org/2000/svg"]];
     [svg removeAttributeForName:@"width"];
@@ -1261,10 +1371,12 @@ static void pcc_doc_draw_line(CTLineRef line, CGContextRef context, CGFloat orig
 static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale) {
   if (n.hidden || n.opacity <= 0 || pcc_doc_fully_clipped(n) || NSIsEmptyRect(n.frame))
     return;
+  if (n.svgTransformKnown && (!n.svgScale.width || !n.svgScale.height)) return;
   [NSGraphicsContext saveGraphicsState];
   // Composite the element together with all its descendants. Blending
   // each paint independently would tint a white icon with its own backdrop.
   CGContextRef group = NSGraphicsContext.currentContext.CGContext;
+  if (n.svgTransformKnown) CGContextConcatCTM(group, pcc_doc_svg_transform(n));
   if (n.ownOpacity < 1) {
     CGContextSetAlpha(group, n.ownOpacity);
     CGContextBeginTransparencyLayer(group, NULL);
@@ -1295,8 +1407,21 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
   if (pcc_doc_clips(n, YES) || pcc_doc_clips(n, NO))
     [shape addClip];
   if ([n.source[@"tag"] isEqual:@"svg"]) {
-    if (!n.invisible) [n.vector drawInRect:n.frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
-               fraction:1 respectFlipped:YES hints:nil];
+    if (!n.invisible) {
+      // A fractional destination would filter an already rasterized vector
+      // a second time. Align painted edges in device space after reflection,
+      // keeping the layout frame and the transform origin unchanged.
+      NSRect paint = pcc_doc_painted_frame(n);
+      CGFloat left = pcc_doc_vector_edge(NSMinX(paint), scale);
+      CGFloat top = pcc_doc_vector_edge(NSMinY(paint), scale);
+      NSRect aligned = NSMakeRect(left, top,
+          pcc_doc_vector_edge(NSMaxX(paint), scale) - left,
+          pcc_doc_vector_edge(NSMaxY(paint), scale) - top);
+      NSRect dest = CGRectApplyAffineTransform(aligned, CGAffineTransformInvert(pcc_doc_svg_transform(n)));
+      if (!NSIsEmptyRect(dest))
+        [n.vector drawInRect:dest fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
+                    fraction:1 respectFlipped:YES hints:nil];
+    }
   } else if ([n.source[@"tag"] isEqual:@"img"]) {
     PCCDocumentImage *asset = images[n.source[@"attributes"][@"src"]];
     NSImage *image = asset.image;
@@ -1831,7 +1956,7 @@ int32_t pcc_gui_document_rect(void *handle, int64_t index, double *xywh) {
     return 3;
   pcc_doc_layout(view.nodes[0], NSMakeRect(0, 0, view.bounds.size.width,
                                            view.bounds.size.height));
-  NSRect r = view.nodes[index].frame;
+  NSRect r = pcc_doc_painted_frame(view.nodes[index]);
   xywh[0] = r.origin.x;
   xywh[1] = r.origin.y;
   xywh[2] = r.size.width;
@@ -1954,7 +2079,7 @@ NSDictionary *pcc_gui_document_layout_observation(void *handle) {
   for (PCCDocumentNode *node in view.nodes) {
     if (!node.hasLayout || NSIsEmptyRect(node.frame) || node.hidden || node.invisible ||
         ![node.source[@"tag"] length]) continue;
-    NSRect frame = node.frame;
+    NSRect frame = pcc_doc_painted_frame(node);
     NSMutableOrderedSet *fonts = [NSMutableOrderedSet orderedSet];
     if (pcc_doc_textbox(node)) {
       NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
@@ -1972,8 +2097,9 @@ NSDictionary *pcc_gui_document_layout_observation(void *handle) {
     [rows addObject:@{
       @"index":node.source[@"index"], @"x":@(NSMinX(frame)), @"y":@(NSMinY(frame)),
       @"width":@(NSWidth(frame)), @"height":@(NSHeight(frame)), @"fonts":fonts.array,
-      @"clientWidth":@(MAX(0, NSWidth(frame) - 2 * pcc_doc_border(node, NSWidth(frame)) -
-                                 pcc_doc_gutters(node, NSWidth(frame)))),
+      @"svgTransform":node.svgTransformKnown ? @[@(node.svgScale.width), @0, @0, @(node.svgScale.height), @0, @0] : @[],
+      @"clientWidth":@(MAX(0, NSWidth(node.frame) - 2 * pcc_doc_border(node, NSWidth(node.frame)) -
+                                 pcc_doc_gutters(node, NSWidth(node.frame)))),
       @"fontSize":@(node.fontSize), @"lineHeight":@(node.lineHeight), @"opacity":@(node.opacity),
       @"borderWidth":@(pcc_doc_border(node, NSWidth(frame))), @"radius":@(pcc_doc_radius(node)),
       @"corner":@(pcc_doc_corner(node)),
@@ -2011,6 +2137,9 @@ int32_t pcc_gui_document_measure(void *handle, int64_t index, PCCDocumentBox *bo
   *box = (PCCDocumentBox){.scale = window.backingScaleFactor};
   if (node.hidden || [node.style[@"display"] isEqual:@"contents"]) return 0;
   box->x = r[0]; box->y = r[1]; box->width = r[2]; box->height = r[3];
+  // Client and content dimensions remain in the untransformed layout.
+  r[2] = node.frame.size.width;
+  r[3] = node.frame.size.height;
   box->left = pcc_doc_edge(node, @"padding", @"left", r[2]);
   box->top = pcc_doc_edge(node, @"padding", @"top", r[2]);
   box->right = pcc_doc_edge(node, @"padding", @"right", r[2]);

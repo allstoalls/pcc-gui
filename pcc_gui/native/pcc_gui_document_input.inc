@@ -23,7 +23,7 @@
 - (NSInteger)hitAction:(PCCDocumentNode *)node point:(NSPoint)point {
   if (node.hidden || pcc_doc_fully_clipped(node) || node.source[@"attributes"][@"hidden"] ||
       [node.style[@"pointer-events"] isEqual:@"none"]) return -1;
-  BOOL inside = NSPointInRect(point, node.frame);
+  BOOL inside = NSPointInRect(point, pcc_doc_painted_frame(node));
   if (!inside && (pcc_doc_clips(node, YES) || pcc_doc_clips(node, NO))) return -1;
   for (PCCDocumentNode *child in node.children.reverseObjectEnumerator) {
     NSInteger hit = [self hitAction:child point:point];
