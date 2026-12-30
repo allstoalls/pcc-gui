@@ -2,6 +2,7 @@
 
 import json
 from pathlib import Path
+import plistlib
 import runpy
 import subprocess
 import sys
@@ -55,6 +56,19 @@ def test_full_content_profile():
             profile(dict(window=window | change))
 
 
+def test_password_requires_host_that_can_accept_focus(tmp_path):
+    resources = tmp_path / 'resources'
+    script(resources / 'translated-renderer', 'exit 0')
+    script(resources / 'entry/translated-renderer', 'exit 0')
+    info = tmp_path / 'old.app/Contents/Info.plist'
+    info.parent.mkdir(parents=True)
+    info.write_bytes(plistlib.dumps(dict(PCCDocumentEntryCapable=True)))
+    config = dict(executable='Fixture', entry=dict(buttons=['next'], password_input='field',
+                                                  width=260, height=180))
+    with pytest.raises(ValueError, match='logical focus'):
+        package['package_darwin'](resources, config, tmp_path / 'New.app', tmp_path / 'old.app')
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(sys.platform != 'darwin', reason='AppKit document host')
 def test_entry_route(tmp_path):
@@ -93,3 +107,43 @@ def test_entry_route(tmp_path):
     assert result['full_content']
     assert result['controls_origin'] == window['controls_origin']
     assert result['minimum'] == window['minimum']
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != 'darwin', reason='AppKit document host')
+def test_secure_field_uses_cascaded_hint_without_changing_value_color(tmp_path):
+    resources = tmp_path / 'resources'
+    def style(name, value, **extra):
+        return dict(name=name, value=value, ids=0, classes=0, types=1, important=False) | extra
+    frame = dict(schema='t2-browser-presentation-v1', width=320, height=240, nodes=[
+        dict(index=0, parent=-1, tag='', name='#document', text='', attributes={}, children=[1], styles=[]),
+        dict(index=1, parent=0, tag='input', name='INPUT', text='', children=[],
+             attributes=dict(id='secret', type='password', placeholder='Sample hint'), styles=[
+                 style('width', '220px'), style('height', '42px'), style('font-size', '16px'),
+                 style('--hint', '#226688'), style('color', '#102030'),
+                 style('color', 'var(--hint)', pseudo='::placeholder', classes=1),
+                 style('color', '#ffffff', pseudo='::placeholder'),
+                 style('opacity', '50%', pseudo='::placeholder')])
+    ])
+    def show(node):
+        message = frame | dict(focus=dict(node=node, active=False))
+        return f"echo 'T2_BROWSER_FRAME {json.dumps(message)}'"
+    script(resources / 'translated-renderer', 'exit 1')
+    script(resources / 'entry/translated-renderer',
+           'if [ -n "${INVALID_FOCUS:-}" ]; then\n' + show(2) + '\nelse\n' + show(1) + '\nfi')
+    app = tmp_path / 'Field.app'
+    config = dict(name='Field', executable='Field', identifier='org.example.document.field',
+                  entry=dict(buttons=['next'], password_input='secret', width=320, height=240))
+    package['package_darwin'](resources, config, app, None)
+    args = [app / 'Contents/MacOS/Field', '--once', '--background-exercise', '--observe-layout',
+            '--receipt', tmp_path / 'frame']
+    assert subprocess.run(args, timeout=15, env={'INVALID_FOCUS':'1','PATH':'/usr/bin:/bin'}).returncode == 1
+    subprocess.run(args, timeout=15, check=True)
+    report = (tmp_path / 'frame.entry.layout.json').read_bytes()
+    assert b'Sample hint' not in report
+    layout = json.loads(report)
+    field, = layout['nodes']
+    assert field['fonts']
+    assert field['color'] == [16, 32, 48, 255]
+    assert layout['secureEditor']['node'] == 1
+    assert layout['secureEditor']['placeholderColor'] == [34, 102, 136, 128]

@@ -382,6 +382,15 @@ static NSFont *pcc_doc_font(PCCDocumentNode *n) {
   n.font = font ?: pcc_doc_system_font(size, css, weight);
   return n.font;
 }
+static NSDictionary *pcc_doc_placeholder_attributes(PCCDocumentNode *node) {
+  NSString *source = node.style[@"::placeholder/color"];
+  if ([source isEqual:@"inherit"] || [source.lowercaseString isEqual:@"currentcolor"])
+    source = node.style[@"color"] ?: @"black";
+  NSColor *ink = source ? pcc_doc_color(source) : NSColor.placeholderTextColor;
+  CGFloat opacity = pcc_doc_length(node.style[@"::placeholder/opacity"], 1, node.fontSize, 1);
+  return @{NSFontAttributeName:pcc_doc_font(node),
+           NSForegroundColorAttributeName:[ink colorWithAlphaComponent:ink.alphaComponent * MAX(0, MIN(1, opacity))]};
+}
 static BOOL pcc_doc_inline(PCCDocumentNode *n) {
   NSString *tag = n.source[@"tag"], *display = n.style[@"display"];
   return
@@ -917,6 +926,9 @@ static NSDictionary *pcc_doc_cascade(PCCDocumentNode *n, PCCDocumentNode *parent
       if ([row[@"pseudo"] isEqual:@"::-webkit-scrollbar"] &&
           ([name isEqual:@"width"] || [name isEqual:@"display"]))
         style[[@"::-webkit-scrollbar/" stringByAppendingString:name]] = value;
+      if ([row[@"pseudo"] isEqual:@"::placeholder"] &&
+          ([name isEqual:@"color"] || [name isEqual:@"opacity"]))
+        style[[@"::placeholder/" stringByAppendingString:name]] = value;
       continue;
     }
     if ([name isEqual:@"overflow"]) {
@@ -1459,8 +1471,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
     NSString *placeholder = n.source[@"attributes"][@"placeholder"];
     if ([placeholder isKindOfClass:NSString.class] && placeholder.length) {
       NSRect box = pcc_doc_inner(n);
-      NSDictionary *attributes = @{NSFontAttributeName: pcc_doc_font(n),
-                                    NSForegroundColorAttributeName: NSColor.placeholderTextColor};
+      NSDictionary *attributes = pcc_doc_placeholder_attributes(n);
       NSRectClip(box);
       CGFloat height = [placeholder sizeWithAttributes:attributes].height;
       [placeholder drawAtPoint:NSMakePoint(NSMinX(box), NSMidY(box) - height / 2)
@@ -1509,6 +1520,21 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale
       pcc_doc_draw(c, images, scale);
   if (n.ownOpacity < 1) CGContextEndTransparencyLayer(group);
   [NSGraphicsContext restoreGraphicsState];
+}
+// Logical document focus can outlive key-window activation. Only accept a
+// connected element or the no-element sentinel from the current frame.
+static BOOL pcc_doc_check_focus(NSDictionary *focus, NSArray<PCCDocumentNode *> *nodes, NSSet *connected) {
+  if (!focus) return YES;
+  if (![focus isKindOfClass:NSDictionary.class] ||
+      ![focus[@"active"] isKindOfClass:NSNumber.class] ||
+      CFGetTypeID((__bridge CFTypeRef)focus[@"active"]) != CFBooleanGetTypeID()) return NO;
+  NSNumber *index = focus[@"node"];
+  if (![index isKindOfClass:NSNumber.class] ||
+      CFGetTypeID((__bridge CFTypeRef)index) == CFBooleanGetTypeID()) return NO;
+  if (index.doubleValue == -1) return YES;
+  return index.doubleValue >= 0 && index.doubleValue < nodes.count &&
+      index.doubleValue == index.unsignedIntegerValue && [connected containsObject:index] &&
+      [nodes[index.unsignedIntegerValue].source[@"tag"] length] > 0;
 }
 // A producer can attach one collapsed selection to a frame. Validate it
 // against the incoming tree before exchanging either the tree or the caret.
@@ -1595,8 +1621,13 @@ static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> 
   }
   node.hasEditor = YES;
   self.password.font = pcc_doc_font(node);
-  self.password.placeholderString = node.source[@"attributes"][@"placeholder"];
-  self.password.accessibilityLabel = node.source[@"attributes"][@"aria-label"] ?: self.password.placeholderString;
+  self.password.textColor = node.style[@"color"] ? pcc_doc_color(node.style[@"color"]) : NSColor.textColor;
+  self.password.focusRingType = [node.style[@"outline"] isEqual:@"none"] ?
+      NSFocusRingTypeNone : NSFocusRingTypeDefault;
+  NSString *hint = node.source[@"attributes"][@"placeholder"];
+  self.password.placeholderAttributedString = hint.length ?
+      [[NSAttributedString alloc] initWithString:hint attributes:pcc_doc_placeholder_attributes(node)] : nil;
+  self.password.accessibilityLabel = node.source[@"attributes"][@"aria-label"] ?: hint;
   [self positionPassword];
 }
 - (BOOL)isFlipped {
@@ -1777,7 +1808,8 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
             return 3;
       }
     }
-    if (!pcc_doc_check_caret(raw[@"caret"], nodes, seen) || (index >= 0 && raw[@"caret"])) return 3;
+    if (!pcc_doc_check_focus(raw[@"focus"], nodes, seen) ||
+        !pcc_doc_check_caret(raw[@"caret"], nodes, seen) || (index >= 0 && raw[@"caret"])) return 3;
     NSWindow *window = (__bridge NSWindow *)handle;
     PCCDocumentView *previous = objc_getAssociatedObject(window, &pcc_doc_key);
     pcc_doc_backing(nodes, window.backingScaleFactor);
@@ -1858,6 +1890,11 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
     view.pendingButton = -1;
     if (!previous) [window.contentView addSubview:view];
     [view bindPassword:index keepEditor:keepEditor];
+    if (view.password && window.isKeyWindow && [raw[@"focus"][@"active"] boolValue]) {
+      BOOL selected = [raw[@"focus"][@"node"] integerValue] == index;
+      if (selected && !view.password.currentEditor) [window makeFirstResponder:view.password];
+      if (!selected && view.password.currentEditor) [window makeFirstResponder:nil];
+    }
     objc_setAssociatedObject(window, &pcc_doc_key, view,
                              OBJC_ASSOCIATION_RETAIN_NONATOMIC);
     [view positionInsertion];
@@ -2087,10 +2124,13 @@ static int32_t pcc_doc_visible_region(void *handle, int64_t index, BOOL text) {
 }
 // Optional diagnostic for a committed frame. Report measured, visible
 // principal boxes. No document text, input, CSS selectors or URLs are copied.
-static NSArray *pcc_doc_color_channels(NSString *source) {
-  NSColor *color = [pcc_doc_color(source) colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+static NSArray *pcc_doc_ink_channels(NSColor *ink) {
+  NSColor *color = [ink colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
   return @[@(lround(color.redComponent * 255)), @(lround(color.greenComponent * 255)),
            @(lround(color.blueComponent * 255)), @(lround(color.alphaComponent * 255))];
+}
+static NSArray *pcc_doc_color_channels(NSString *source) {
+  return pcc_doc_ink_channels(pcc_doc_color(source));
 }
 NSDictionary *pcc_gui_document_layout_observation(void *handle) {
   if (!pcc_doc_known(handle)) return nil;
@@ -2103,6 +2143,8 @@ NSDictionary *pcc_gui_document_layout_observation(void *handle) {
         ![node.source[@"tag"] length]) continue;
     NSRect frame = pcc_doc_painted_frame(node);
     NSMutableOrderedSet *fonts = [NSMutableOrderedSet orderedSet];
+    if (node.hasEditor && view.password.font)
+      [fonts addObject:CFBridgingRelease(CTFontCopyPostScriptName((__bridge CTFontRef)view.password.font))];
     if (pcc_doc_textbox(node)) {
       NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
       pcc_doc_runs(node, text);
@@ -2132,6 +2174,13 @@ NSDictionary *pcc_gui_document_layout_observation(void *handle) {
   }
   NSMutableDictionary *result = [@{@"width":@(NSWidth(view.bounds)), @"height":@(NSHeight(view.bounds)),
            @"scale":@(window.backingScaleFactor), @"nodes":rows} mutableCopy];
+  if (view.password) {
+    NSAttributedString *hint = view.password.placeholderAttributedString;
+    NSColor *ink = hint.length ? [hint attribute:NSForegroundColorAttributeName atIndex:0 effectiveRange:nil] : nil;
+    result[@"secureEditor"] = @{@"node":@(view.passwordNode),
+        @"active":@(view.password.currentEditor != nil && window.firstResponder == view.password.currentEditor),
+        @"placeholderColor":ink ? pcc_doc_ink_channels(ink) : @[]};
+  }
   if (view.caret) {
     NSRect caret = view.caretRect;
     NSColor *ink = [[view insertionColor] colorUsingColorSpace:NSColorSpace.sRGBColorSpace];

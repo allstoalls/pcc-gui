@@ -88,6 +88,9 @@ def package_darwin(resources, config, output, reuse):
             info = plistlib.loads((reuse / 'Contents/Info.plist').read_bytes())
             if entry and not info.get('PCCDocumentEntryCapable'):
                 raise ValueError('The selected host cannot switch documents')
+            if ((profile.get('TAGDocumentPasswordInput') or (entry or {}).get('TAGDocumentPasswordInput'))
+                    and not info.get('PCCDocumentSecureFocus')):
+                raise ValueError('Password input needs a host with logical focus and styled placeholders')
             if (('PCCDocumentWindow' in profile or 'PCCDocumentWindow' in (entry or {}))
                     and not info.get('PCCDocumentWindowCapable')):
                 raise ValueError('The selected host cannot present full-content windows')
@@ -128,6 +131,7 @@ def package_darwin(resources, config, output, reuse):
                     PCCDocumentLayoutCapable=layout_capable,
                     PCCDocumentEntryCapable=entry_capable,
                     PCCDocumentWindowCapable=window_capable,
+                    PCCDocumentSecureFocus=not reuse or info.get('PCCDocumentSecureFocus', False),
                     PCCDocumentScroll=not reuse or info.get('PCCDocumentScroll', False),
                     PCCDocumentTextRanges=not reuse or info.get('PCCDocumentTextRanges', False),
                     PCCDocumentEventsCapable=events_capable,

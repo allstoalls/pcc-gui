@@ -771,6 +771,17 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
           NSString *identifier = currentDocument[@"nodes"][index][@"attributes"][@"id"];
           if (!pendingButtonID && [buttons containsObject:identifier]) pendingButtonID = identifier;
         }
+        // Advertised logical focus belongs to this document generation.
+        // Keep edits and any queued click until the new activation is drawn.
+        NSDictionary *focus = currentDocument[@"focus"];
+        if (!once && !awaitingFrame && focus && [focus[@"active"] boolValue] != window.isKeyWindow) {
+          uint32_t words[2] = {CFSwapInt32HostToLittle(generation),
+                               CFSwapInt32HostToLittle(window.isKeyWindow ? 0x7fffffffu : 0x7ffffffeu)};
+          NSData *record = [NSData dataWithBytes:words length:sizeof(words)];
+          if (![commands.fileHandleForWriting writeData:record error:nil]) { presented = NO; break; }
+          awaitingFrame = YES;
+          if (receipt) requestedAt = NSProcessInfo.processInfo.systemUptime;
+        }
         if (!awaitingFrame) {
           uint8_t input[8192];
           uint32_t length = 0;
