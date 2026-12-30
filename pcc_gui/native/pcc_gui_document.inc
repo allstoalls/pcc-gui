@@ -280,6 +280,7 @@ static NSString *pcc_doc_svg_aspect(NSData *encoded) {
 @property NSArray<PCCDocumentNode *> *nodes;
 @property NSDictionary *images;
 @property NSString *status;
+@property NSNumber *firstMouse;
 @property NSMutableIndexSet *enabledButtons;
 @property NSInteger pressedButton;
 @property NSInteger pendingButton;
@@ -1627,6 +1628,7 @@ static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> 
       }];
 }
 - (BOOL)acceptsFirstMouse:(NSEvent *)event {
+  if (self.firstMouse) return self.firstMouse.boolValue;
   return self.actions || self.enabledButtons.count > 0 || [super acceptsFirstMouse:event];
 }
 - (NSInteger)buttonAtEvent:(NSEvent *)event {
@@ -1640,6 +1642,19 @@ static BOOL pcc_doc_check_caret(NSDictionary *caret, NSArray<PCCDocumentNode *> 
   return -1;
 }
 - (void)mouseDown:(NSEvent *)event {
+  if (self.window.styleMask & NSWindowStyleMaskFullSizeContentView) {
+    NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
+    for (PCCDocumentNode *node in self.nodes.reverseObjectEnumerator) {
+      if (node.hidden || node.invisible || !NSPointInRect(point, node.frame)) continue;
+      NSString *region = node.style[@"app-region"] ?: node.style[@"-webkit-app-region"];
+      if ([region isEqual:@"no-drag"]) break;
+      if ([region isEqual:@"drag"]) {
+        self.pressedButton = -1;
+        [self.window performWindowDragWithEvent:event];
+        return;
+      }
+    }
+  }
   if (self.actions) {
     self.pressedButton = [self actionAtEvent:event];
     if (self.pressedButton >= 0)
@@ -1935,6 +1950,13 @@ int64_t pcc_gui_document_take_password_edit(void *handle, uint8_t *bytes,
   *length = (uint32_t)size;
   view.edited = NO;
   return view.passwordNode;
+}
+int32_t pcc_gui_document_first_mouse(void *handle, int32_t accept) {
+  if (!pcc_doc_known(handle) || (accept != 0 && accept != 1)) return 2;
+  PCCDocumentView *view = objc_getAssociatedObject((__bridge NSWindow *)handle, &pcc_doc_key);
+  if (!view) return 3;
+  view.firstMouse = @(accept);
+  return 0;
 }
 int32_t pcc_gui_document_status(void *handle, const char *message) {
   if (!pcc_doc_known(handle) || !message)

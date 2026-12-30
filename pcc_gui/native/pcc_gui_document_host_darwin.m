@@ -17,10 +17,78 @@ extern int64_t pcc_gui_metal_run_loop_pump(void);
 extern int64_t pcc_gui_metal_window_is_closed(void *);
 extern int64_t pcc_gui_metal_window_close(void *);
 extern int64_t pcc_gui_metal_window_capture(void *, const char *);
-@interface T2PreviewDelegate : NSObject <NSApplicationDelegate>
+// Keep the real title-bar buttons and their key equivalents. AppKit lays
+// them out again when a window changes screens, size or fullscreen state.
+static NSArray *buttonOrigin(NSWindow *window) {
+  NSButton *close = [window standardWindowButton:NSWindowCloseButton];
+  if (!close) return @[];
+  NSRect rect = [close convertRect:close.bounds toView:window.contentView];
+  return @[@(NSMinX(rect)), @(NSHeight(window.contentView.bounds) - NSMaxY(rect))];
+}
+
+static void positionControls(NSWindow *window, NSArray *position) {
+  if (!position || (window.styleMask & NSWindowStyleMaskFullScreen)) return;
+  NSButton *close = [window standardWindowButton:NSWindowCloseButton];
+  if (!close.superview) return;
+  CGFloat y = [position[1] doubleValue];
+  // Expand the transparent title-bar container to contain the requested
+  // vertical inset. Its top edge stays attached to the window.
+  NSView *bar = close.superview.superview;
+  if (bar && bar != window.contentView && bar.superview) {
+    CGFloat height = 2 * y + NSHeight(close.frame);
+    NSRect frame = bar.frame;
+    if (height > NSHeight(frame)) {
+      frame.origin.y = NSMaxY(frame) - height;
+      frame.size.height = height;
+      bar.frame = frame;
+    }
+  }
+  NSArray *origin = buttonOrigin(window);
+  CGFloat dx = [position[0] doubleValue] - [origin[0] doubleValue];
+  CGFloat dy = [origin[1] doubleValue] - y;
+  if (dx == 0 && dy == 0) return;
+  for (NSWindowButton kind = NSWindowCloseButton; kind <= NSWindowZoomButton; ++kind) {
+    NSButton *button = [window standardWindowButton:kind];
+    if (!button) continue;
+    NSRect rect = [button convertRect:button.bounds toView:window.contentView];
+    NSRect target = [window.contentView convertRect:NSOffsetRect(rect, dx, dy) toView:button.superview];
+    [button setFrameOrigin:target.origin];
+  }
+}
+
+static void applyWindow(NSWindow *window, NSDictionary *settings, NSSize size) {
+  window.styleMask |= NSWindowStyleMaskFullSizeContentView;
+  window.titlebarAppearsTransparent = YES;
+  window.titleVisibility = NSWindowTitleHidden;
+  if (@available(macOS 11.0, *)) window.titlebarSeparatorStyle = NSTitlebarSeparatorStyleNone;
+  window.opaque = NO;
+  window.backgroundColor = NSColor.clearColor;
+  window.contentView.layer.backgroundColor = NSColor.clearColor.CGColor;
+  NSRect frame = window.frame;
+  frame.size = size;
+  [window setFrame:frame display:NO];
+  window.minSize = NSMakeSize([settings[@"minimum"][0] doubleValue],
+                              [settings[@"minimum"][1] doubleValue]);
+  [window standardWindowButton:NSWindowZoomButton].enabled = [settings[@"zoom"] boolValue];
+  [window center];
+  NSVisualEffectView *backdrop = [[NSVisualEffectView alloc] initWithFrame:window.contentView.bounds];
+  backdrop.autoresizingMask = NSViewWidthSizable | NSViewHeightSizable;
+  backdrop.material = [settings[@"material"] isEqual:@"menu"] ?
+      NSVisualEffectMaterialMenu : NSVisualEffectMaterialSidebar;
+  backdrop.blendingMode = NSVisualEffectBlendingModeBehindWindow;
+  if ([settings[@"effect"] isEqual:@"active"]) backdrop.state = NSVisualEffectStateActive;
+  if ([settings[@"effect"] isEqual:@"inactive"]) backdrop.state = NSVisualEffectStateInactive;
+  [window.contentView addSubview:backdrop positioned:NSWindowBelow relativeTo:nil];
+}
+
+@interface T2PreviewDelegate : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property(weak) NSWindow *window;
+@property NSArray *position;
 @end
 @implementation T2PreviewDelegate
+- (void)windowDidResize:(NSNotification *)notification { positionControls(self.window, self.position); }
+- (void)windowDidChangeScreen:(NSNotification *)notification { positionControls(self.window, self.position); }
+- (void)windowDidExitFullScreen:(NSNotification *)notification { positionControls(self.window, self.position); }
 - (NSApplicationTerminateReply)applicationShouldTerminate:
     (NSApplication *)sender {
   [self.window close];
@@ -52,7 +120,7 @@ static NSData *documentFrame(NSData *wire, NSArray *catalog, NSDictionary **docu
 static void stopRenderer(NSTask *task, BOOL launched, NSPipe *commands, NSPipe *output, NSPipe *errors) {
   [commands.fileHandleForWriting closeFile];
   if (commands && launched) {
-    NSTimeInterval until = NSProcessInfo.processInfo.systemUptime + 4;
+    NSTimeInterval until = NSProcessInfo.processInfo.systemUptime + 22;
     while (task.running && NSProcessInfo.processInfo.systemUptime < until)
       pcc_gui_metal_run_loop_pump();
   }
@@ -134,10 +202,17 @@ static BOOL replyTextBox(void *handle, NSFileHandle *channel, NSData *line, uint
 // A route requires both a request and the producer's clean handoff exit.
 // Neither the command stream nor the renderer can name an executable.
 static const int nextDocument = 42;
-static int runDocument(int argc, const char **argv, NSString *resources, NSDictionary *info, BOOL entry) {
+static void retireWindow(void **previous) {
+  if (*previous) pcc_gui_metal_window_close(*previous);
+  *previous = NULL;
+}
+
+static int runDocument(int argc, const char **argv, NSString *resources, NSDictionary *info,
+                       BOOL entry, void **previous) {
   @autoreleasepool {
     NSTimeInterval enteredAt = NSProcessInfo.processInfo.systemUptime;
     BOOL paired = entry || info[@"PCCDocumentEntry"] != nil;
+    NSDictionary *settings = info[@"PCCDocumentWindow"];
     NSString *renderer =
         [resources stringByAppendingPathComponent:@"translated-renderer"];
     NSString *capture = nil, *receipt = nil, *snapshot = nil;
@@ -323,6 +398,14 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
       return 2;
     }
     NSWindow *window = (__bridge NSWindow *)handle;
+    BOOL resize = settings ? [settings[@"resize"] boolValue] : !entry;
+    BOOL fullscreen = settings ? [settings[@"fullscreen"] boolValue] : !entry;
+    if (resize) window.styleMask |= NSWindowStyleMaskResizable;
+    else window.styleMask &= ~NSWindowStyleMaskResizable;
+    window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
+    window.collectionBehavior |= fullscreen ? NSWindowCollectionBehaviorFullScreenPrimary :
+                                               NSWindowCollectionBehaviorFullScreenNone;
+    if (settings) applyWindow(window, settings, NSMakeSize(requestedWidth, requestedHeight));
     // Test captures must use a physical display at the requested backing
     // scale. A scaled-up bitmap would conceal rounding and font differences.
     if (exerciseScale) {
@@ -342,13 +425,10 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
       }
     }
     const NSSize exerciseSize = window.contentView.bounds.size;
-    if (entry) window.styleMask &= ~NSWindowStyleMaskResizable;
-    else window.styleMask |= NSWindowStyleMaskResizable;
-    window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
-    window.collectionBehavior |= entry ? NSWindowCollectionBehaviorFullScreenNone :
-                                         NSWindowCollectionBehaviorFullScreenPrimary;
-    T2PreviewDelegate *delegate = [T2PreviewDelegate new];
+    __attribute__((objc_precise_lifetime)) T2PreviewDelegate *delegate = [T2PreviewDelegate new];
     delegate.window = window;
+    delegate.position = settings[@"controls_origin"];
+    if (settings) window.delegate = delegate;
     NSApp.delegate = delegate;
     NSMenu *menu = [NSMenu new], *appMenu = [NSMenu new];
     NSMenuItem *app = [NSMenuItem new];
@@ -385,7 +465,7 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
     [spinner startAnimation:nil];
     // An automated exercise can draw an ordinary NSWindow behind the
     // user's work. Never manufacture a key-window or focus notification.
-    BOOL deferred = entry && launched;
+    BOOL deferred = (entry || [settings[@"show_on_frame"] boolValue]) && launched;
     if (backgroundExercise) {
       // Do not mix external clicks and window drags with the exercise's
       // own AppKit events. Keep the ordinary foreground window interactive.
@@ -395,7 +475,8 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
     } else if (!deferred) {
       pcc_gui_metal_window_show(handle);
     }
-    NSTimeInterval windowShownAt = receipt ? NSProcessInfo.processInfo.systemUptime : 0;
+    if (!deferred) retireWindow(previous);
+    NSTimeInterval windowShownAt = receipt && !deferred ? NSProcessInfo.processInfo.systemUptime : 0;
     if (!launched) {
       [spinner stopAnimation:nil];
       loading.stringValue = @"The translated renderer could not start.";
@@ -436,6 +517,7 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
         pcc_gui_metal_run_loop_pump();
         nextPump = NSProcessInfo.processInfo.systemUptime + .008;
       }
+      if (*previous && pcc_gui_metal_window_is_closed(*previous)) break;
       [lock lock];
       BOOL tooBig = overflow;
       NSData *line = nil;
@@ -495,9 +577,10 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
                     pcc_gui_document_enable_button(handle, [node[@"index"] longLongValue]);
                 }
               }
+              if (settings) pcc_gui_document_first_mouse(handle, [settings[@"first_mouse"] boolValue]);
               if (documentStatus)
                 pcc_gui_document_status(handle, documentStatus.UTF8String);
-              else if (events && !pump.acknowledged)
+              else if (entry || (events && !pump.acknowledged))
                 pcc_gui_document_status(handle, "");
               NSString *title = data[@"title"];
               if (title.length)
@@ -507,7 +590,9 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
                 if (backgroundExercise) [window orderBack:nil];
                 else pcc_gui_metal_window_show(handle);
                 if (receipt) windowShownAt = NSProcessInfo.processInfo.systemUptime;
+                retireWindow(previous);
               }
+              positionControls(window, delegate.position);
               [window displayIfNeeded];
             } else {
               [spinner stopAnimation:nil];
@@ -560,6 +645,7 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
           pcc_gui_metal_window_capture(handle,
                                        frameCapture.fileSystemRepresentation);
         if (receipt) {
+          positionControls(window, delegate.position);
           if (observeLayout) {
             NSDictionary *metrics = pcc_gui_document_layout_observation(handle);
             NSData *report = metrics ? [NSJSONSerialization dataWithJSONObject:metrics options:0 error:nil] : nil;
@@ -595,6 +681,9 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
             @"width" : @(window.contentView.bounds.size.width),
             @"height" : @(window.contentView.bounds.size.height),
             @"resizable" : @((window.styleMask & NSWindowStyleMaskResizable) != 0),
+            @"full_content" : @((window.styleMask & NSWindowStyleMaskFullSizeContentView) != 0),
+            @"controls_origin" : buttonOrigin(window),
+            @"minimum" : @[@(window.minSize.width), @(window.minSize.height)],
             @"interactive_application" : @(pump.acknowledged),
             @"frame_number" : @(generation),
               @"document_status" : documentStatus ?: @"",
@@ -747,6 +836,7 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
         if (deferred && !once) {
           pcc_gui_metal_window_show(handle);
           deferred = NO;
+          retireWindow(previous);
         }
         if (once)
           break;
@@ -757,6 +847,7 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
         if (deferred && !once) {
           pcc_gui_metal_window_show(handle);
           deferred = NO;
+          retireWindow(previous);
         }
         if (once)
           break;
@@ -771,12 +862,23 @@ static int runDocument(int argc, const char **argv, NSString *resources, NSDicti
                    atomically:YES];
       [lock unlock];
     }
-    pcc_gui_metal_window_close(handle);
     NSApp.delegate = nil;
-    if (requestedNext)
-      return launched && task.terminationReason == NSTaskTerminationReasonExit &&
-             task.terminationStatus == nextDocument && (!once || exercised == exercise.count)
-             ? nextDocument : 1;
+    if (settings) window.delegate = nil;
+    if (requestedNext && launched && task.terminationReason == NSTaskTerminationReasonExit &&
+        task.terminationStatus == nextDocument && (!once || exercised == exercise.count) &&
+        !pcc_gui_metal_window_is_closed(handle)) {
+      if (presented) {
+        // Keep the current frame visible until the new document is ready.
+        window.ignoresMouseEvents = YES;
+        [window makeFirstResponder:nil];
+        *previous = handle;
+      } else {
+        pcc_gui_metal_window_close(handle);
+      }
+      return nextDocument;
+    }
+    pcc_gui_metal_window_close(handle);
+    if (requestedNext) return 1;
     return presented && !rendererFailed && (!events || !once || pump.closed) &&
            (!exercise.count || (generation == exercise.count + 1 && !awaitingFrame)) ? 0 : 1;
   }
@@ -787,11 +889,14 @@ int main(int argc, const char **argv) {
     NSString *resources = NSBundle.mainBundle.resourcePath;
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     NSDictionary *entry = info[@"PCCDocumentEntry"];
+    void *previous = NULL;
     if (entry) {
       if (![entry isKindOfClass:NSDictionary.class] || ![entry[@"TAGDocumentButtons"] count]) return 2;
-      int result = runDocument(argc, argv, [resources stringByAppendingPathComponent:@"entry"], entry, YES);
+      int result = runDocument(argc, argv, [resources stringByAppendingPathComponent:@"entry"], entry, YES, &previous);
       if (result != nextDocument) return result;
     }
-    return runDocument(argc, argv, resources, info, NO);
+    int result = runDocument(argc, argv, resources, info, NO, &previous);
+    retireWindow(&previous);
+    return result;
   }
 }

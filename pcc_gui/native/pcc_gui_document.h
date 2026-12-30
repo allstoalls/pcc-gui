@@ -28,6 +28,8 @@ int32_t pcc_gui_document_bind_events(void *window, int64_t focus);
 int64_t pcc_gui_document_take_event(void *window, uint32_t *kind, uint8_t *bytes,
                                     uint32_t capacity, uint32_t *length);
 int32_t pcc_gui_document_status(void *window, const char *message);
+/* Set whether the click activating the window also reaches this document. */
+int32_t pcc_gui_document_first_mouse(void *window, int32_t accept);
 int32_t pcc_gui_document_rect(void *window, int64_t node, double *xywh);
 /* Axis mask 1 sets x, 2 sets y and 0 only reads. Return the current
  * scroll width, height and clamped x and y offsets in CSS pixels. */

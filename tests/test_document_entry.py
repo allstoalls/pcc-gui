@@ -43,6 +43,18 @@ def test_entry_profile(tmp_path):
         profile(tmp_path, config)
 
 
+def test_full_content_profile():
+    window = dict(controls_origin=[12, 15], minimum=[240, 260], material='menu', effect='active',
+                  resize=False, zoom=False, fullscreen=False, first_mouse=False,
+                  full_content=True, show_on_frame=True)
+    profile = package['document_profile']
+    assert profile(dict(window=window))['PCCDocumentWindow'] == window
+    for change in [dict(minimum=[1, 800]), dict(controls_origin=[False, 1]), dict(zoom=1),
+                   dict(material='unknown'), dict(extra=True), dict(full_content=False)]:
+        with pytest.raises(ValueError):
+            profile(dict(window=window | change))
+
+
 @pytest.mark.integration
 @pytest.mark.skipif(sys.platform != 'darwin', reason='AppKit document host')
 def test_entry_route(tmp_path):
@@ -58,8 +70,12 @@ def test_entry_route(tmp_path):
            'echo PCC_DOCUMENT_NEXT\n'
            'if read -r unexpected; then exit 3; fi\n'
            'exit "${ROUTE_TEST_STATUS:-42}"')
+    window = dict(controls_origin=[12, 15], minimum=[240, 150], material='sidebar', effect='active',
+                  resize=True, zoom=True, fullscreen=True, first_mouse=True,
+                  full_content=True, show_on_frame=True)
     config = dict(name='Entry fixture', executable='Fixture', identifier='org.example.entry',
-                  width=300, height=200, entry=dict(buttons=['next'], width=260, height=180))
+                  width=300, height=200, window=window,
+                  entry=dict(buttons=['next'], width=260, height=180))
     app = tmp_path / 'Fixture.app'
     package['package_darwin'](resources, config, app, None)
     host = app / 'Contents/MacOS/Fixture'
@@ -74,3 +90,6 @@ def test_entry_route(tmp_path):
     assert not (tmp_path / 'trace.entry').exists()
     result = json.loads(receipt.read_bytes())
     assert (result['width'], result['height'], result['resizable']) == (300, 200, True)
+    assert result['full_content']
+    assert result['controls_origin'] == window['controls_origin']
+    assert result['minimum'] == window['minimum']

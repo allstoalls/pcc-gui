@@ -9,6 +9,24 @@ import sys
 import tempfile
 
 
+def window_profile(config):
+    window = config['window']
+    flags = {'full_content', 'resize', 'zoom', 'fullscreen', 'first_mouse', 'show_on_frame'}
+    dimensions = {'minimum', 'controls_origin'}
+    if (not isinstance(window, dict) or set(window) != flags | dimensions | {'material', 'effect'}
+            or any(type(window[name]) is not bool for name in flags)
+            or not window['full_content'] or window['material'] not in ('menu', 'sidebar')
+            or window['effect'] not in ('active', 'inactive', 'followWindow')):
+        raise ValueError('Unsupported document window settings')
+    limits = [config.get('width', 600), config.get('height', 700)]
+    for name in dimensions:
+        pair = window[name]
+        if (not isinstance(pair, list) or len(pair) != 2
+                or any(type(x) is not int or not 0 <= x <= bound for x, bound in zip(pair, limits))):
+            raise ValueError('Unexpected window geometry')
+    return window
+
+
 def document_profile(config):
     size = {}
     for dimension in ('width', 'height'):
@@ -25,6 +43,8 @@ def document_profile(config):
     profile = dict(PCCDocumentLayout=bool(config.get('layout')),
                    PCCDocumentEvents=bool(config.get('events')),
                    TAGDocumentButtons=config.get('buttons', []), **size)
+    if 'window' in config:
+        profile['PCCDocumentWindow'] = window_profile(config)
     for key, setting in [('password_input','TAGDocumentPasswordInput'),('status','PCCDocumentStatus'),
                          ('opening_label','PCCDocumentOpeningLabel')]:
         if key in config:
@@ -37,7 +57,7 @@ def entry_profile(resources, config):
         return None
     entry = config['entry']
     if not isinstance(entry, dict) or entry.keys() - {
-        'width', 'height', 'buttons', 'password_input', 'opening_label', 'status'
+        'width', 'height', 'buttons', 'password_input', 'opening_label', 'status', 'window'
     }:
         raise ValueError('Expected an entry document with a fixed renderer')
     buttons = entry.get('buttons')
@@ -68,6 +88,9 @@ def package_darwin(resources, config, output, reuse):
             info = plistlib.loads((reuse / 'Contents/Info.plist').read_bytes())
             if entry and not info.get('PCCDocumentEntryCapable'):
                 raise ValueError('The selected host cannot switch documents')
+            if (('PCCDocumentWindow' in profile or 'PCCDocumentWindow' in (entry or {}))
+                    and not info.get('PCCDocumentWindowCapable')):
+                raise ValueError('The selected host cannot present full-content windows')
             if ('width' in config or 'height' in config) and not info.get('PCCDocumentInitialSize'):
                 raise ValueError('Requested dimensions require a host with configurable initial size')
             if config.get('layout') and not info.get('PCCDocumentLayoutCapable'):
@@ -96,6 +119,7 @@ def package_darwin(resources, config, output, reuse):
         layout_capable = not reuse or info.get('PCCDocumentLayoutCapable', False)
         events_capable = not reuse or info.get('PCCDocumentEventsCapable', False)
         entry_capable = not reuse or info.get('PCCDocumentEntryCapable', False)
+        window_capable = not reuse or info.get('PCCDocumentWindowCapable', False)
         info = dict(CFBundleName=config['name'], CFBundleDisplayName=config['name'],
                     CFBundleIdentifier=config['identifier'], CFBundlePackageType='APPL',
                     CFBundleExecutable=executable, CFBundleVersion='1', CFBundleShortVersionString='0.1',
@@ -103,6 +127,7 @@ def package_darwin(resources, config, output, reuse):
                     PCCDocumentInitialSize=not reuse or info.get('PCCDocumentInitialSize', False),
                     PCCDocumentLayoutCapable=layout_capable,
                     PCCDocumentEntryCapable=entry_capable,
+                    PCCDocumentWindowCapable=window_capable,
                     PCCDocumentScroll=not reuse or info.get('PCCDocumentScroll', False),
                     PCCDocumentTextRanges=not reuse or info.get('PCCDocumentTextRanges', False),
                     PCCDocumentEventsCapable=events_capable,
