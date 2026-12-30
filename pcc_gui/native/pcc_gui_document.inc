@@ -320,18 +320,28 @@ static NSFont *pcc_doc_family(NSString *family, CGFloat size, NSFontWeight weigh
   }
   return best;
 }
-static NSFont *pcc_doc_system_font(CGFloat size, CGFloat css, NSFontWeight weight) {
-  NSFont *base = [NSFont systemFontOfSize:size weight:weight];
-  // Preserve optical sizing and specify the CSS weight on variable system
-  // fonts. Native named instances need not have the same numeric weight.
-  if (css >= 1 && css <= 1000 && css != 400) {
+static NSFont *pcc_doc_system_font(CGFloat size, CGFloat css, NSFontWeight weight, CGFloat scale) {
+  NSFont *base = [NSFont systemFontOfSize:size weight:css >= 600 ? NSFontWeightBold : NSFontWeightRegular];
+  // Start at the regular or bold face. A named Medium instance has weight
+  // 510 on some systems, and is a different face from a CSS weight of 500.
+  if (css >= 1 && css <= 1000 && css != 400 && css != 700) {
     NSDictionary *axes = CFBridgingRelease(CTFontCopyVariation((__bridge CTFontRef)base));
     NSMutableDictionary *values = [axes mutableCopy] ?: [NSMutableDictionary dictionary];
     values[@(0x77676874)] = @(css); // OpenType wght
     NSFontDescriptor *descriptor = [base.fontDescriptor fontDescriptorByAddingAttributes:@{
       (__bridge NSString *)kCTFontVariationAttribute:values
     }];
-    return [NSFont fontWithDescriptor:descriptor size:size] ?: base;
+    base = [NSFont fontWithDescriptor:descriptor size:size] ?: [NSFont systemFontOfSize:size weight:weight];
+  }
+  if (scale > 1) {
+    // Retain the realized optical size and weight in the graphics face
+    // when the backing store scales glyphs to a different device size.
+    CGFontRef graphics = CTFontCopyGraphicsFont((__bridge CTFontRef)base, NULL);
+    if (graphics) {
+      NSFont *realized = CFBridgingRelease(CTFontCreateWithGraphicsFont(graphics, size, NULL, NULL));
+      CGFontRelease(graphics);
+      if (realized) base = realized;
+    }
   }
   return base;
 }
@@ -380,7 +390,7 @@ static NSFont *pcc_doc_font(PCCDocumentNode *n) {
     font = pcc_doc_family(selected, size, weight);
     if (font) break;
   }
-  n.font = font ?: pcc_doc_system_font(size, css, weight);
+  n.font = font ?: pcc_doc_system_font(size, css, weight, n.backingScale);
   return n.font;
 }
 static NSDictionary *pcc_doc_placeholder_attributes(PCCDocumentNode *node) {
@@ -517,6 +527,7 @@ static void pcc_doc_backing(NSArray<PCCDocumentNode *> *nodes, CGFloat scale) {
   if (nodes.firstObject.backingScale == scale) return;
   for (PCCDocumentNode *node in nodes) {
     node.backingScale = scale;
+    node.font = nil;
     node.measured = NO;
     node.hasLayout = NO;
   }
@@ -2093,6 +2104,24 @@ int32_t pcc_gui_document_status(void *handle, const char *message) {
   [view setNeedsDisplay:YES];
   return 0;
 }
+// An inline wrapper participates in its containing text box. Its border
+// bounds are the union of the shaped fragments, with no independent client
+// box. Never lay it out again as a block or shift its descendants.
+static NSRect pcc_doc_fragment_frame(void *handle, PCCDocumentNode *node) {
+  if (node.hidden) return NSZeroRect;
+  if (node.hasLayout) return pcc_doc_painted_frame(node);
+  if (!node.container || !pcc_doc_inline(node)) return NSZeroRect;
+  if ([node.source[@"name"] isEqual:@"#text"]) {
+    double rect[4];
+    if (pcc_gui_document_text_rect(handle, [node.source[@"index"] longLongValue],
+                                   0, (uint32_t)[node.source[@"text"] length], rect)) return NSZeroRect;
+    return NSMakeRect(rect[0], rect[1], rect[2], rect[3]);
+  }
+  NSRect result = NSZeroRect;
+  for (PCCDocumentNode *child in node.children)
+    result = NSUnionRect(result, pcc_doc_fragment_frame(handle, child));
+  return result;
+}
 int32_t pcc_gui_document_rect(void *handle, int64_t index, double *xywh) {
   if (!pcc_doc_known(handle) || !xywh)
     return 2;
@@ -2102,7 +2131,7 @@ int32_t pcc_gui_document_rect(void *handle, int64_t index, double *xywh) {
     return 3;
   pcc_doc_layout(view.nodes[0], NSMakeRect(0, 0, view.bounds.size.width,
                                            view.bounds.size.height));
-  NSRect r = pcc_doc_painted_frame(view.nodes[index]);
+  NSRect r = pcc_doc_fragment_frame(handle, view.nodes[index]);
   xywh[0] = r.origin.x;
   xywh[1] = r.origin.y;
   xywh[2] = r.size.width;
@@ -2229,6 +2258,26 @@ static NSArray *pcc_doc_ink_channels(NSColor *ink) {
 static NSArray *pcc_doc_color_channels(NSString *source) {
   return pcc_doc_ink_channels(pcc_doc_color(source));
 }
+// Inspect the same text and immediate child text as a browser platform
+// font query. Clipping affects paint, but does not change font selection.
+static void pcc_doc_child_fonts(PCCDocumentNode *node, NSMutableSet<NSString *> *faces) {
+  if (node.hidden) return;
+  for (PCCDocumentNode *textNode in node.children) {
+    if (![textNode.source[@"name"] isEqual:@"#text"]) continue;
+    NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
+    pcc_doc_runs(textNode, text);
+    if (!text.length) continue;
+    CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)text);
+    for (id item in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
+      CTRunRef run = (__bridge CTRunRef)item;
+      NSDictionary *attrs = (__bridge NSDictionary *)CTRunGetAttributes(run);
+      CTFontRef font = (__bridge CTFontRef)attrs[NSFontAttributeName];
+      if (font && CTRunGetGlyphCount(run))
+        [faces addObject:CFBridgingRelease(CTFontCopyPostScriptName(font))];
+    }
+    CFRelease(line);
+  }
+}
 NSDictionary *pcc_gui_document_layout_observation(void *handle) {
   if (!pcc_doc_known(handle)) return nil;
   NSWindow *window = (__bridge NSWindow *)handle;
@@ -2236,28 +2285,18 @@ NSDictionary *pcc_gui_document_layout_observation(void *handle) {
   if (!view) return nil;
   NSMutableArray *rows = [NSMutableArray array];
   for (PCCDocumentNode *node in view.nodes) {
-    if (!node.hasLayout || NSIsEmptyRect(node.frame) || node.hidden || node.invisible ||
-        ![node.source[@"tag"] length]) continue;
-    NSRect frame = pcc_doc_painted_frame(node);
-    NSMutableOrderedSet *fonts = [NSMutableOrderedSet orderedSet];
+    if (node.hidden || node.invisible || ![node.source[@"tag"] length]) continue;
+    NSRect frame = pcc_doc_fragment_frame(handle, node);
+    if (NSIsEmptyRect(frame)) continue;
+    NSMutableSet<NSString *> *fonts = [NSMutableSet set];
     if (node.hasEditor && view.password.font)
       [fonts addObject:CFBridgingRelease(CTFontCopyPostScriptName((__bridge CTFontRef)view.password.font))];
-    if (pcc_doc_textbox(node)) {
-      NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
-      pcc_doc_runs(node, text);
-      if (text.length) {
-        CTLineRef line = CTLineCreateWithAttributedString((__bridge CFAttributedStringRef)text);
-        for (id item in (__bridge NSArray *)CTLineGetGlyphRuns(line)) {
-          NSDictionary *attrs = (__bridge NSDictionary *)CTRunGetAttributes((__bridge CTRunRef)item);
-          CTFontRef font = (__bridge CTFontRef)attrs[NSFontAttributeName];
-          if (font) [fonts addObject:CFBridgingRelease(CTFontCopyPostScriptName(font))];
-        }
-        CFRelease(line);
-      }
-    }
+    pcc_doc_child_fonts(node, fonts);
+    for (PCCDocumentNode *child in node.children) pcc_doc_child_fonts(child, fonts);
     [rows addObject:@{
       @"index":node.source[@"index"], @"x":@(NSMinX(frame)), @"y":@(NSMinY(frame)),
-      @"width":@(NSWidth(frame)), @"height":@(NSHeight(frame)), @"fonts":fonts.array,
+      @"width":@(NSWidth(frame)), @"height":@(NSHeight(frame)),
+      @"fonts":[fonts.allObjects sortedArrayUsingSelector:@selector(compare:)],
       @"svgTransform":node.svgTransformKnown ? @[@(node.svgScale.width), @0, @0, @(node.svgScale.height), @0, @0] : @[],
       @"clientWidth":@(MAX(0, NSWidth(node.frame) - 2 * pcc_doc_border(node, NSWidth(node.frame)) -
                                  pcc_doc_gutters(node, NSWidth(node.frame)))),

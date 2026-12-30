@@ -497,6 +497,55 @@ int main(void) {
       }
     }
     [native setFrameOrigin:savedOrigin];
+    // Inline fragments share the parent's shaping and line origin. Their
+    // client sizes are zero, unlike a block that contains the same text.
+    NSMutableDictionary *sampleText = [node(3, 2, @"", @[], @[]) mutableCopy];
+    sampleText[@"name"] = @"#text";
+    sampleText[@"text"] = @"Sample text 123";
+    form[@"nodes"] = @[
+      node(0, -1, @"", @[@1], @[]),
+      node(1, 0, @"p", @[@2], @[rule(@"text-align", @"center"),rule(@"line-height",@"26px")]),
+      node(2, 1, @"span", @[@3], @[rule(@"font-family",@"-apple-system"),
+          rule(@"font-size",@"14px"),rule(@"font-weight",@"500")]),
+      sampleText
+    ];
+    data = encode();
+    CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+    for (NSScreen *screen in NSScreen.screens) {
+      NSRect area = screen.visibleFrame;
+      if (NSWidth(area) < NSWidth(native.frame) || NSHeight(area) < NSHeight(native.frame)) continue;
+      [native setFrameOrigin:NSMakePoint(floor(NSMidX(area) - NSWidth(native.frame) / 2),
+                                         floor(NSMidY(area) - NSHeight(native.frame) / 2))];
+      [native.contentView layoutSubtreeIfNeeded];
+      PCCDocumentBox inlineBox;
+      CHECK(pcc_gui_document_measure(window, 2, &inlineBox) == 0);
+      CHECK(inlineBox.client_width == 0 && inlineBox.client_height == 0);
+      CHECK(inlineBox.width > 0 && inlineBox.height > 0 && inlineBox.height < 26);
+      CHECK(fabs(inlineBox.x + inlineBox.width / 2 - 150) < .01);
+      CHECK(pcc_gui_document_text_rect(window, 3, 0, 15, range) == 0);
+      CHECK(inlineBox.x == range[0] && inlineBox.y == range[1] &&
+            inlineBox.width == range[2] && inlineBox.height == range[3]);
+      // Compare against the unaliased variation selected on this OS.
+      NSFont *system = [NSFont systemFontOfSize:14];
+      NSMutableDictionary *axes = [CFBridgingRelease(CTFontCopyVariation((__bridge CTFontRef)system)) mutableCopy];
+      if (axes) {
+        axes[@(0x77676874)] = @500;
+        NSFont *medium = [NSFont fontWithDescriptor:[system.fontDescriptor fontDescriptorByAddingAttributes:@{
+          (__bridge NSString *)kCTFontVariationAttribute:axes}] size:14];
+        CGFloat expectedWidth = [sampleText[@"text"] sizeWithAttributes:@{NSFontAttributeName:medium}].width;
+        CHECK(fabs(expectedWidth - inlineBox.width) < 0.01);
+        NSString *expectedFace;
+        if (screen.backingScaleFactor > 1) {
+          CGFontRef graphics = CTFontCopyGraphicsFont((__bridge CTFontRef)medium, NULL);
+          expectedFace = CFBridgingRelease(CGFontCopyPostScriptName(graphics));
+          CGFontRelease(graphics);
+        } else expectedFace = CFBridgingRelease(CTFontCopyPostScriptName((__bridge CTFontRef)medium));
+        NSArray *faces = pcc_gui_document_layout_observation(window)[@"nodes"];
+        CHECK(faces.count == 2 && [faces[0][@"fonts"] isEqual:@[expectedFace]] &&
+              [faces[1][@"fonts"] isEqual:@[expectedFace]]);
+      }
+    }
+    [native setFrameOrigin:savedOrigin];
     // Omitting an alpha-zero source-over paint must not remove the box,
     // its clipping path, its four-pixel border inset or its visible child.
     for (NSString *fill in @[@"transparent", @"rgba(255, 0, 0, 0)", @"rgba(255, 0, 0, 0.5)"]) {
