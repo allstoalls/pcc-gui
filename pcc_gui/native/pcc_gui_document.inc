@@ -203,7 +203,11 @@ static NSColor *pcc_doc_color(NSString *s) {
 }
 @interface PCCDocumentNode : NSObject
 @property NSDictionary *source;
-@property NSMutableDictionary *style;
+// Reused only as immutable cascade results. A child with no declarations
+// can share the parent's inherited subset with its siblings.
+@property NSDictionary *style, *inherited;
+@property NSFont *font;
+@property NSData *vectorSource;
 @property NSMutableArray<PCCDocumentNode *> *children;
 @property (weak) PCCDocumentNode *container;
 @property NSRect frame;
@@ -284,6 +288,7 @@ static NSString *pcc_doc_svg_aspect(NSData *encoded) {
 @property CGFloat sourceWidth, sourceHeight;
 @end
 static NSFont *pcc_doc_font(PCCDocumentNode *n) {
+  if (n.font) return n.font;
   CGFloat size = n.fontSize > 0 ? n.fontSize : 16;
   NSString *family = n.style[@"font-family"] ?: @"";
   NSString *first =
@@ -316,6 +321,7 @@ static NSFont *pcc_doc_font(PCCDocumentNode *n) {
                                     : weight >= 600 ? NSFontWeightSemibold
                                     : weight >= 500 ? NSFontWeightMedium
                                                     : NSFontWeightRegular];
+  n.font = font;
   return font;
 }
 static BOOL pcc_doc_inline(PCCDocumentNode *n) {
@@ -744,23 +750,30 @@ static BOOL pcc_doc_scroll(PCCDocumentNode *node, NSPoint requested, double *res
   pcc_doc_layout(node, node.frame);
   return YES;
 }
-static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
-                           NSUInteger depth) {
-  if (depth > 128) {
-    n.hidden = YES;
-    return;
-  }
-  NSMutableDictionary *style = [NSMutableDictionary dictionary];
-  if (parent) {
+static NSDictionary *pcc_doc_inherited(PCCDocumentNode *parent) {
+  if (!parent) return @{};
+  if (!parent.inherited) {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    NSArray *properties = @[
+      @"font-size", @"font-family", @"font-weight", @"font-style",
+      @"line-height", @"color", @"text-align", @"white-space",
+      @"letter-spacing", @"visibility"
+    ];
     for (NSString *key in parent.style)
-      if ([key hasPrefix:@"--"] || [@[
-            @"font-size", @"font-family", @"font-weight", @"font-style",
-            @"line-height", @"color", @"text-align", @"white-space",
-            @"letter-spacing", @"visibility"
-          ] containsObject:key])
-        style[key] = parent.style[key];
+      if ([key hasPrefix:@"--"] || [properties containsObject:key])
+        result[key] = parent.style[key];
+    parent.inherited = result;
   }
+  return parent.inherited;
+}
+static NSDictionary *pcc_doc_cascade(PCCDocumentNode *n, PCCDocumentNode *parent) {
   NSArray *original = n.source[@"styles"];
+  NSDictionary *inherited = pcc_doc_inherited(parent);
+  if (!original.count) {
+    n.inherited = inherited;
+    return inherited;
+  }
+  NSMutableDictionary *style = [inherited mutableCopy];
   NSMutableArray<NSNumber *> *indices = [NSMutableArray array];
   for (NSUInteger i = 0; i < original.count; i++)
     [indices addObject:@(i)];
@@ -782,10 +795,9 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
     if ([row[@"name"] hasPrefix:@"--"])
       style[row[@"name"]] = row[@"value"];
   for (NSDictionary *row in rows) {
-    NSString *name = row[@"name"],
-             *value = pcc_doc_resolve(row[@"value"], style, 0);
-    if ([name hasPrefix:@"--"])
-      continue;
+    NSString *name = row[@"name"];
+    if ([name hasPrefix:@"--"]) continue;
+    NSString *value = pcc_doc_resolve(row[@"value"], style, 0);
     if ([name isEqual:@"overflow"]) {
       NSArray<NSString *> *axes = pcc_doc_words(value);
       if (axes.count == 1 || axes.count == 2) {
@@ -838,7 +850,30 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
         style[@"border-color"] = v[2];
     }
   }
-  n.style = style;
+  return style;
+}
+static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
+                           NSUInteger depth, NSArray<PCCDocumentNode *> *previous) {
+  if (depth > 128) {
+    n.hidden = YES;
+    return;
+  }
+  // Only declarations and the DOM parent's complete cascade enter the
+  // computation. Explicit inherit may depend on non-inherited properties.
+  // Layout and visibility are recomputed on every commit, even on a hit.
+  NSUInteger i = [n.source[@"index"] unsignedIntegerValue];
+  PCCDocumentNode *old = i < previous.count ? previous[i] : nil;
+  NSUInteger p = [parent.source[@"index"] unsignedIntegerValue];
+  if (old.style && (!parent || (p < previous.count &&
+      [old.source[@"parent"] isEqual:parent.source[@"index"]] &&
+      previous[p].style == parent.style)) &&
+      [old.source[@"styles"] isEqual:n.source[@"styles"]]) {
+    n.style = old.style;
+    n.inherited = old.inherited;
+  } else {
+    n.style = pcc_doc_cascade(n, parent);
+  }
+  NSDictionary *style = n.style;
   NSString *tag = n.source[@"tag"];
   n.invisible = [style[@"visibility"] isEqual:@"hidden"] || [style[@"visibility"] isEqual:@"collapse"];
   n.hidden = parent.hidden || [style[@"display"] isEqual:@"none"] ||
@@ -858,7 +893,7 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
   // A display:contents node retains its identity but supplies no box.
   NSMutableArray<PCCDocumentNode *> *boxes = [NSMutableArray array];
   for (PCCDocumentNode *c in n.children) {
-    pcc_doc_styles(c, n, depth + 1);
+    pcc_doc_styles(c, n, depth + 1, previous);
     if (!c.hidden && [c.style[@"display"] isEqual:@"contents"])
       [boxes addObjectsFromArray:c.children];
     else
@@ -897,7 +932,8 @@ static NSXMLElement *pcc_doc_vector_element(PCCDocumentNode *n, NSString *tag,
   }
   return element;
 }
-static void pcc_doc_vectors(NSArray<PCCDocumentNode *> *nodes) {
+static void pcc_doc_vectors(NSArray<PCCDocumentNode *> *nodes,
+                            NSArray<PCCDocumentNode *> *previous) {
   NSMutableDictionary *symbols = [NSMutableDictionary dictionary];
   for (PCCDocumentNode *n in nodes) {
     NSString *key = n.source[@"attributes"][@"id"];
@@ -927,8 +963,15 @@ static void pcc_doc_vectors(NSArray<PCCDocumentNode *> *nodes) {
     [svg addAttribute:[NSXMLNode attributeWithName:@"width" stringValue:@(n.frame.size.width).stringValue]];
     [svg addAttribute:[NSXMLNode attributeWithName:@"height" stringValue:@(n.frame.size.height).stringValue]];
     NSData *data = [svg.XMLString dataUsingEncoding:NSUTF8StringEncoding];
-    if (data.length <= 1024 * 1024)
-      n.vector = [[NSImage alloc] initWithData:data];
+    if (data.length <= 1024 * 1024) {
+      // Compare the sanitized, expanded SVG, including inherited ink and
+      // resolved size. A changed symbol behind the same href must repaint.
+      NSUInteger i = [n.source[@"index"] unsignedIntegerValue];
+      PCCDocumentNode *old = i < previous.count ? previous[i] : nil;
+      n.vectorSource = data;
+      n.vector = old.vector && [data isEqualToData:old.vectorSource]
+          ? old.vector : [[NSImage alloc] initWithData:data];
+    }
   }
 }
 static NSData *pcc_doc_hex(NSString *hex) {
@@ -1332,7 +1375,9 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
             return 3;
       }
     }
-    pcc_doc_styles(nodes[0], nil, 0);
+    NSWindow *window = (__bridge NSWindow *)handle;
+    PCCDocumentView *previous = objc_getAssociatedObject(window, &pcc_doc_key);
+    pcc_doc_styles(nodes[0], nil, 0, previous.nodes);
     NSMutableDictionary *images = [NSMutableDictionary dictionary];
     id assets = raw[@"images"];
     if ([assets isKindOfClass:NSArray.class])
@@ -1377,8 +1422,6 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
         CGColorSpaceRelease(space);
         CGDataProviderRelease(provider);
       }
-    NSWindow *window = (__bridge NSWindow *)handle;
-    PCCDocumentView *previous = objc_getAssociatedObject(window, &pcc_doc_key);
     pcc_doc_layout(nodes[0], window.contentView.bounds);
     for (NSUInteger i = 0; i < MIN(nodes.count, previous.nodes.count); ++i) {
       PCCDocumentNode *old = previous.nodes[i], *node = nodes[i];
@@ -1386,7 +1429,7 @@ int32_t pcc_gui_document_present_with_password(void *handle, const uint8_t *byte
           ![(old.source[@"attributes"][@"id"] ?: @"") isEqual:node.source[@"attributes"][@"id"] ?: @""]) continue;
       pcc_doc_scroll(node, old.scroll, NULL);
     }
-    pcc_doc_vectors(nodes);
+    pcc_doc_vectors(nodes, previous.nodes);
     if (index < -1 || index >= (int64_t)nodes.count) return 3;
     if (index >= 0) {
       PCCDocumentNode *node = nodes[index];

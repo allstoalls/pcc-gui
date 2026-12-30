@@ -222,6 +222,31 @@ int main(void) {
     CHECK(sample(100).redComponent < .99 && sample(100).redComponent > 0);
     CHECK(sample(150).greenComponent > .99 && sample(70).greenComponent > .99);
     CHECK(pcc_gui_document_rect(window, 2, box) == 0 && box[0] == 110 && box[2] == 80);
+    // The third commit changes only an ancestor, the fourth changes only
+    // the SVG content. Identical declarations must not freeze either one.
+    for (int pass = 0; pass < 4; pass++) {
+      NSMutableDictionary *path = [node(4, 3, @"path", @[], @[]) mutableCopy];
+      path[@"attributes"] = @{@"d":@"M0 0h100v40H0z",
+                              @"fill":pass == 3 ? @"#ff0000" : @"currentColor"};
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"height", @"100%"), rule(@"display", @"grid"),
+                                    rule(@"place-items", @"center")]),
+        node(2, 1, @"section", @[@3], @[rule(@"display", @"contents"),
+                                         rule(@"--side", pass < 2 ? @"40px" : @"80px"),
+                                         rule(@"color", pass < 2 ? @"#ff0000" : @"#0000ff")]),
+        node(3, 2, @"svg", @[@4], @[rule(@"width", @"var(--side)"), rule(@"height", @"40px")]),
+        path
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      CHECK(pcc_gui_document_rect(window, 3, box) == 0);
+      CHECK(box[2] == (pass < 2 ? 40 : 80));
+      [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+      NSColor *ink = sample(150);
+      CHECK(pass == 2 ? ink.blueComponent > ink.redComponent + .5
+                      : ink.redComponent > ink.blueComponent + .5);
+    }
     NSMutableDictionary *textNode = [node(2, 1, @"", @[], @[]) mutableCopy];
     textNode[@"name"] = @"#text";
     textNode[@"text"] = @"first\nsecond";
