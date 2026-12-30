@@ -217,7 +217,7 @@ static NSColor *pcc_doc_color(NSString *s) {
 @property NSSize measuredSize;
 @property BOOL hidden, invisible, hasEditor;
 @property NSImage *vector;
-@property CGFloat fontSize, lineHeight, opacity;
+@property CGFloat fontSize, lineHeight, opacity, ownOpacity;
 @end
 @implementation PCCDocumentNode
 @end
@@ -392,7 +392,7 @@ static NSString *pcc_doc_run_text(PCCDocumentNode *n, NSString *value) {
                    options:NSRegularExpressionSearch range:NSMakeRange(0, value.length)];
 }
 static void pcc_doc_append_runs(PCCDocumentNode *n, NSMutableAttributedString *text,
-                                PCCDocumentNode *subject, NSUInteger *origin) {
+                                PCCDocumentNode *subject, NSUInteger *origin, CGFloat groupOpacity) {
   if (n.hidden || pcc_doc_fully_clipped(n))
     return;
   NSString *value = n.source[@"text"];
@@ -407,14 +407,14 @@ static void pcc_doc_append_runs(PCCDocumentNode *n, NSMutableAttributedString *t
                         NSFontAttributeName : pcc_doc_font(n),
                         NSForegroundColorAttributeName : [color
                             colorWithAlphaComponent:color.alphaComponent *
-                                                    (n.invisible ? 0 : n.opacity)]
+                                                    (n.invisible || !groupOpacity ? 0 : n.opacity / groupOpacity)]
                       }]];
   }
   for (PCCDocumentNode *child in n.children)
-    pcc_doc_append_runs(child, text, subject, origin);
+    pcc_doc_append_runs(child, text, subject, origin, groupOpacity);
 }
 static void pcc_doc_runs(PCCDocumentNode *n, NSMutableAttributedString *text) {
-  pcc_doc_append_runs(n, text, nil, NULL);
+  pcc_doc_append_runs(n, text, nil, NULL, n.opacity);
 }
 static BOOL pcc_doc_textbox(PCCDocumentNode *n) {
   NSString *display = n.style[@"display"];
@@ -988,8 +988,9 @@ static void pcc_doc_styles(PCCDocumentNode *n, PCCDocumentNode *parent,
                                 parent ? parent.lineHeight : n.fontSize * 1.2);
   if (style[@"font-size"] && !style[@"line-height"])
     n.lineHeight = n.fontSize * 1.2;
-  n.opacity = (parent ? parent.opacity : 1) *
-              (style[@"opacity"] ? [style[@"opacity"] doubleValue] : 1);
+  CGFloat alpha = pcc_doc_length(style[@"opacity"], 1, n.fontSize, 1);
+  n.ownOpacity = MIN(1, MAX(0, alpha));
+  n.opacity = (parent ? parent.opacity : 1) * n.ownOpacity;
   // Inherit through the DOM parent before constructing the box tree.
   // A display:contents node retains its identity but supplies no box.
   NSMutableArray<PCCDocumentNode *> *boxes = [NSMutableArray array];
@@ -1093,6 +1094,47 @@ static NSData *pcc_doc_hex(NSString *hex) {
 }
 // Split shadow layers outside CSS color functions. The first layer is
 // closest to the viewer. Outer shadows never cover the box interior.
+// CSS superellipse(k) has Lamé exponent 2^k. Resolve the shape once for
+// fill, clipping, stroke and each outset shadow. Fully round ends use the
+// familiar circular path even when the theme uses smoother panel corners.
+static CGFloat pcc_doc_corner(PCCDocumentNode *n) {
+  NSString *value = pcc_doc_trim(n.style[@"corner-shape"] ?: @"round").lowercaseString;
+  if ([value isEqual:@"squircle"]) return 2;
+  if (![value hasPrefix:@"superellipse("] || ![value hasSuffix:@")"]) return 1;
+  NSString *argument = [value substringWithRange:NSMakeRange(13, value.length - 14)];
+  NSScanner *scanner = [NSScanner scannerWithString:pcc_doc_trim(argument)];
+  double k;
+  if (![scanner scanDouble:&k] || !scanner.isAtEnd || !isfinite(k) || k < 0 || k > 8) return 1;
+  return k;
+}
+static NSBezierPath *pcc_doc_shape(PCCDocumentNode *node, NSRect rect, CGFloat radius) {
+  if (NSIsEmptyRect(rect)) return [NSBezierPath bezierPath];
+  CGFloat r = MAX(0, MIN(radius, MIN(NSWidth(rect), NSHeight(rect)) / 2));
+  if (!r) return [NSBezierPath bezierPathWithRect:rect];
+  CGFloat k = pcc_doc_corner(node);
+  if (k == 1) return [NSBezierPath bezierPathWithRoundedRect:rect xRadius:r yRadius:r];
+  CGFloat power = exp2(1 - k);
+  NSUInteger steps = (NSUInteger)MIN(96, MAX(12, ceil(sqrt(r) * 4)));
+  NSBezierPath *result = [NSBezierPath bezierPath];
+  NSPoint centers[] = {
+    {NSMaxX(rect)-r, NSMinY(rect)+r}, {NSMaxX(rect)-r, NSMaxY(rect)-r},
+    {NSMinX(rect)+r, NSMaxY(rect)-r}, {NSMinX(rect)+r, NSMinY(rect)+r}
+  };
+  for (int q = 0; q < 4; ++q) {
+    for (NSUInteger j = 0; j <= steps; ++j) {
+      CGFloat angle = M_PI_2 * j / steps;
+      CGFloat a = j == steps ? 0 : r * pow(cos(angle), power);
+      CGFloat b = j == 0 ? 0 : r * pow(sin(angle), power);
+      NSPoint p = centers[q];
+      p.x += q == 0 ? b : q == 1 ? a : q == 2 ? -b : -a;
+      p.y += q == 0 ? -a : q == 1 ? b : q == 2 ? a : -b;
+      if (!q && !j) [result moveToPoint:p];
+      else [result lineToPoint:p];
+    }
+  }
+  [result closePath];
+  return result;
+}
 static void pcc_doc_outer_shadows(PCCDocumentNode *node, NSBezierPath *shape, CGFloat radius) {
   NSString *source = node.style[@"box-shadow"];
   if (!source.length || [source isEqual:@"none"] || node.opacity <= 0) return;
@@ -1125,7 +1167,6 @@ static void pcc_doc_outer_shadows(PCCDocumentNode *node, NSBezierPath *shape, CG
     if (!ink.alphaComponent) continue;
     NSRect outer = NSOffsetRect(NSInsetRect(node.frame, -spread, -spread), lengths[0], lengths[1]);
     if (NSIsEmptyRect(outer)) continue;
-    ink = [ink colorWithAlphaComponent:ink.alphaComponent * node.opacity];
     [NSGraphicsContext saveGraphicsState];
     NSRect bounds = NSInsetRect(NSUnionRect(node.frame, outer), -2 * blur - 1, -2 * blur - 1);
     NSBezierPath *outside = [NSBezierPath bezierPathWithRect:bounds];
@@ -1147,34 +1188,46 @@ static void pcc_doc_outer_shadows(PCCDocumentNode *node, NSBezierPath *shape, CG
       [ink setFill];
     }
     CGFloat corner = radius > 0 ? MAX(0, radius + spread) : 0;
-    [[NSBezierPath bezierPathWithRoundedRect:outer xRadius:corner yRadius:corner] fill];
+    [pcc_doc_shape(node, outer, corner) fill];
     [NSGraphicsContext restoreGraphicsState];
   }
 }
-static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
-  if (n.hidden || pcc_doc_fully_clipped(n) || NSIsEmptyRect(n.frame))
+// Quantize font ascent and descent before splitting the line's leading.
+// The extra device pixel of an odd split belongs below the run.
+typedef struct { CGFloat top, baseline, height; } PCCDocumentLine;
+static PCCDocumentLine pcc_doc_line_metrics(CGFloat y, CGFloat lineHeight, CGFloat scale,
+                                            CGFloat ascent, CGFloat descent) {
+  scale = MAX(1, scale);
+  CGFloat up = round(ascent * scale), down = round(descent * scale);
+  CGFloat top = y + floor((lineHeight * scale - up - down) / 2) / scale;
+  return (PCCDocumentLine){top, top + up / scale, (up + down) / scale};
+}
+static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images, CGFloat scale) {
+  if (n.hidden || n.opacity <= 0 || pcc_doc_fully_clipped(n) || NSIsEmptyRect(n.frame))
     return;
   [NSGraphicsContext saveGraphicsState];
+  // Composite the element together with all its descendants. Blending
+  // each paint independently would tint a white icon with its own backdrop.
+  CGContextRef group = NSGraphicsContext.currentContext.CGContext;
+  if (n.ownOpacity < 1) {
+    CGContextSetAlpha(group, n.ownOpacity);
+    CGContextBeginTransparencyLayer(group, NULL);
+  }
   CGFloat radius = pcc_doc_radius(n);
-  NSBezierPath *shape = [NSBezierPath bezierPathWithRoundedRect:n.frame
-                                                        xRadius:radius
-                                                        yRadius:radius];
+  NSBezierPath *shape = pcc_doc_shape(n, n.frame, radius);
   if (!n.invisible) pcc_doc_outer_shadows(n, shape, radius);
   NSColor *background =
       pcc_doc_color(n.style[@"background-color"] ?: n.style[@"background"]);
   if (!n.invisible) {
-    [[background colorWithAlphaComponent:background.alphaComponent * n.opacity] setFill];
+    [background setFill];
     [shape fill];
   }
   CGFloat border = pcc_doc_border(n, n.frame.size.width);
   if (border > 0 && !n.invisible) {
     NSColor *color = pcc_doc_color(n.style[@"border-color"] ?: @"transparent");
-    [[color colorWithAlphaComponent:color.alphaComponent * n.opacity]
-        setStroke];
-    NSBezierPath *line = [NSBezierPath
-        bezierPathWithRoundedRect:NSInsetRect(n.frame, border / 2, border / 2)
-                          xRadius:MAX(0, radius - border / 2)
-                          yRadius:MAX(0, radius - border / 2)];
+    [color setStroke];
+    NSBezierPath *line = pcc_doc_shape(n, NSInsetRect(n.frame, border / 2, border / 2),
+                                       MAX(0, radius - border / 2));
     line.lineWidth = border;
     [line stroke];
   }
@@ -1182,7 +1235,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
     [shape addClip];
   if ([n.source[@"tag"] isEqual:@"svg"]) {
     if (!n.invisible) [n.vector drawInRect:n.frame fromRect:NSZeroRect operation:NSCompositingOperationSourceOver
-               fraction:n.opacity respectFlipped:YES hints:nil];
+               fraction:1 respectFlipped:YES hints:nil];
   } else if ([n.source[@"tag"] isEqual:@"img"]) {
     PCCDocumentImage *asset = images[n.source[@"attributes"][@"src"]];
     NSImage *image = asset.image;
@@ -1210,7 +1263,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
       [image drawInRect:rect
                 fromRect:NSZeroRect
                operation:NSCompositingOperationSourceOver
-                fraction:n.opacity
+                fraction:1
           respectFlipped:YES
                    hints:nil];
     }
@@ -1245,9 +1298,14 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
         CGFloat ascent = 0, descent = 0, leading = 0;
         double width =
             CTLineGetTypographicBounds(line, &ascent, &descent, &leading);
-        CGFloat baseline = lineY + (n.lineHeight - ascent - descent) / 2 + ascent;
+        CGFloat baseline = pcc_doc_line_metrics(lineY, n.lineHeight, scale, ascent, descent).baseline;
         CGContextRef context = NSGraphicsContext.currentContext.CGContext;
         CGContextSaveGState(context);
+        // Use grayscale antialiasing without AppKit's stem darkening.
+        // Preserve fractional advance positions at the window's scale.
+        CGContextSetAllowsFontSmoothing(context, false);
+        CGContextSetShouldSmoothFonts(context, false);
+        CGContextSetShouldSubpixelPositionFonts(context, true);
         CGContextSetTextMatrix(context, CGAffineTransformMakeScale(1, -1));
         CGContextSetTextPosition(
             context, box.origin.x + (centered ? (box.size.width - width) / 2 : 0),
@@ -1260,7 +1318,8 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
     }
   } else
     for (PCCDocumentNode *c in n.children)
-      pcc_doc_draw(c, images);
+      pcc_doc_draw(c, images, scale);
+  if (n.ownOpacity < 1) CGContextEndTransparencyLayer(group);
   [NSGraphicsContext restoreGraphicsState];
 }
 @implementation PCCDocumentView
@@ -1324,7 +1383,7 @@ static void pcc_doc_draw(PCCDocumentNode *n, NSDictionary *images) {
     PCCDocumentNode *root = self.nodes[0];
     pcc_doc_layout(root, NSMakeRect(0, 0, self.bounds.size.width,
                                     self.bounds.size.height));
-    pcc_doc_draw(root, self.images);
+    pcc_doc_draw(root, self.images, self.window.backingScaleFactor);
   }
   if ((self.actions || self.status) && !self.status.length) return;
   NSRect footer = NSMakeRect(0, MAX(0, self.bounds.size.height - 30),
@@ -1708,7 +1767,7 @@ int32_t pcc_gui_document_text_rect(void *handle, int64_t index, uint32_t start, 
   if (!pcc_doc_textbox(owner) || NSIsEmptyRect(owner.frame)) return 0;
   NSMutableAttributedString *text = [[NSMutableAttributedString alloc] initWithString:@""];
   NSUInteger origin = NSNotFound;
-  pcc_doc_append_runs(owner, text, subject, &origin);
+  pcc_doc_append_runs(owner, text, subject, &origin, owner.opacity);
   if (origin == NSNotFound) return 0;
   NSUInteger low = origin + pcc_doc_run_text(subject, [source substringToIndex:start]).length;
   NSUInteger high = origin + pcc_doc_run_text(subject, [source substringToIndex:end]).length;
@@ -1732,10 +1791,11 @@ int32_t pcc_gui_document_text_rect(void *handle, int64_t index, uint32_t start, 
       CGFloat first = CTLineGetOffsetForStringIndex(line, a - range.location, NULL);
       CGFloat last = CTLineGetOffsetForStringIndex(line, b - range.location, NULL);
       CFRelease(line);
-      CGFloat height = ascent + descent;
+      PCCDocumentLine lineBox = pcc_doc_line_metrics(y, owner.lineHeight, view.window.backingScaleFactor,
+                                                     ascent, descent);
       CGFloat x = NSMinX(box) + (centered ? (box.size.width - width) / 2 : 0);
-      NSRect fragmentRect = NSMakeRect(x + MIN(first, last), y + (owner.lineHeight - height) / 2,
-                                       fabs(last - first), height);
+      NSRect fragmentRect = NSMakeRect(x + MIN(first, last), lineBox.top,
+                                       fabs(last - first), lineBox.height);
       result = measured ? NSUnionRect(result, fragmentRect) : fragmentRect;
       measured = YES;
       if (low == high) break;
@@ -1808,6 +1868,7 @@ NSDictionary *pcc_gui_document_layout_observation(void *handle) {
                                  pcc_doc_gutters(node, NSWidth(frame)))),
       @"fontSize":@(node.fontSize), @"lineHeight":@(node.lineHeight), @"opacity":@(node.opacity),
       @"borderWidth":@(pcc_doc_border(node, NSWidth(frame))), @"radius":@(pcc_doc_radius(node)),
+      @"corner":@(pcc_doc_corner(node)),
       @"color":pcc_doc_color_channels(node.style[@"color"] ?: @"black"),
       @"background":pcc_doc_color_channels(node.style[@"background-color"] ?: node.style[@"background"]),
       @"borderColor":pcc_doc_color_channels(node.style[@"border-color"] ?: @"transparent")

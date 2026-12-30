@@ -139,6 +139,7 @@ int main(int argc, const char **argv) {
     BOOL events = [NSBundle.mainBundle.infoDictionary[@"PCCDocumentEvents"] boolValue];
     NSString *actions = nil;
     BOOL once = NO, backgroundExercise = NO, observeLayout = NO;
+    CGFloat exerciseScale = 0;
     NSDictionary *info = NSBundle.mainBundle.infoDictionary;
     int64_t requestedWidth = [info[@"PCCDocumentWidth"] longLongValue] ?: 600;
     int64_t requestedHeight = [info[@"PCCDocumentHeight"] longLongValue] ?: 700;
@@ -165,6 +166,10 @@ int main(int argc, const char **argv) {
         events = YES;
       else if (strcmp(argv[i], "--exercise-events") == 0 && i + 1 < argc)
         actions = [NSString stringWithUTF8String:argv[++i]];
+      else if (strcmp(argv[i], "--display-scale") == 0) {
+        if (++i >= argc || (strcmp(argv[i], "1") && strcmp(argv[i], "2"))) return 2;
+        exerciseScale = atof(argv[i]);
+      }
       else if (strcmp(argv[i], "--observe-layout") == 0)
         observeLayout = YES;
       else if (strcmp(argv[i], "--background-exercise") == 0)
@@ -175,6 +180,7 @@ int main(int argc, const char **argv) {
     if (requestedWidth < 1 || requestedHeight < 1 ||
         requestedWidth > 8192 || requestedHeight > 8192) return 2;
     if (observeLayout && (!once || !receipt)) return 2;
+    if (exerciseScale && !backgroundExercise) return 2;
     if (layout && (clicks || snapshot)) return 2;
     if ((events && !layout) || (actions && (!events || !once))) return 2;
     if (backgroundExercise && (!once || !actions)) return 2;
@@ -296,6 +302,24 @@ int main(int argc, const char **argv) {
       return 2;
     }
     NSWindow *window = (__bridge NSWindow *)handle;
+    // Test captures must use a physical display at the requested backing
+    // scale. A scaled-up bitmap would conceal rounding and font differences.
+    if (exerciseScale) {
+      for (NSScreen *screen in NSScreen.screens) {
+        NSRect area = screen.visibleFrame;
+        if (screen.backingScaleFactor != exerciseScale ||
+            NSWidth(area) < NSWidth(window.frame) || NSHeight(area) < NSHeight(window.frame)) continue;
+        [window setFrameOrigin:NSMakePoint(floor(NSMidX(area) - NSWidth(window.frame) / 2),
+                                           floor(NSMidY(area) - NSHeight(window.frame) / 2))];
+        break;
+      }
+      if (window.screen.backingScaleFactor != exerciseScale) {
+        fprintf(stderr, "No matching document test display.\n");
+        stopRenderer(task, launched, (clicks || layout) ? commands : nil, output, errors);
+        pcc_gui_metal_window_close(handle);
+        return 2;
+      }
+    }
     window.styleMask |= NSWindowStyleMaskResizable;
     window.appearance = [NSAppearance appearanceNamed:NSAppearanceNameAqua];
     window.collectionBehavior |= NSWindowCollectionBehaviorFullScreenPrimary;

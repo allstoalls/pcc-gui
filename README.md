@@ -38,6 +38,8 @@ Pass `--observe-layout` with `--once` and `--receipt` to write a companion
 node index, actual Core Text font names, backing scale and resolved color,
 opacity and corner metrics. The report omits text. The regular frame
 receipt and capture can contain the document itself. Use isolated test data.
+A background exercise can request a physical display with `--display-scale 1`
+or `--display-scale 2`. Check the recorded scale when comparing a capture.
 
 Linux business logic can exercise the same renderer protocol without a window.
 A native Linux document window still needs a platform provider and real

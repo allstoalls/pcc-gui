@@ -103,6 +103,10 @@ assert event(4,-1)==(6,0,'')
                '--receipt', receipt, '--exercise-events', events, '--capture', tmp_path / 'display.png', '--observe-layout']
     invalid = subprocess.run([command[0], '--background-exercise'], timeout=10, capture_output=True)
     assert invalid.returncode == 2
+    invalid = subprocess.run([*command, '--display-scale', '2'], timeout=10, capture_output=True)
+    assert invalid.returncode == 2
+    invalid = subprocess.run([*command, '--background-exercise', '--display-scale', '0'], timeout=10, capture_output=True)
+    assert invalid.returncode == 2
     result = subprocess.run([*command, '--background-exercise'], timeout=25, capture_output=True)
     assert result.returncode == 0, (result.stderr, (tmp_path/'receipt.stderr').read_bytes())
     result = json.loads((tmp_path / 'receipt.events.json').read_bytes())

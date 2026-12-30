@@ -337,7 +337,46 @@ int main(void) {
       CHECK([details[@"fonts"] isEqual:@[@"Menlo-Regular"]]);
       CHECK([details[@"radius"] doubleValue] == height / 2);
       CHECK([details[@"borderWidth"] doubleValue] == .5);
+      CHECK(pcc_gui_document_text_rect(window, 3, 0, 1, range) == 0);
+      CGFloat scale = native.backingScaleFactor;
+      CHECK(range[3] > 0 && fmod(range[3] * scale, 1) == 0);
       CHECK([details[@"borderColor"] isEqual:(@[@51,@68,@85,@128])]);
+    }
+    // An opaque white child completely covers the group's backdrop.
+    // Alpha on the parent must not leak its blue background into the child.
+    for (NSString *alpha in @[@"0.4", @"40%"]) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"height", @"100%"), rule(@"background", @"white")]),
+        node(2, 1, @"div", @[@3], @[rule(@"display", @"grid"), rule(@"height", @"100%"),
+              rule(@"place-items", @"center"), rule(@"background", @"#0000ff"), rule(@"opacity", alpha)]),
+        node(3, 2, @"div", @[], @[rule(@"width", @"40px"), rule(@"height", @"40px"),
+                                   rule(@"background", @"white")])
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+      CHECK(sample(150).redComponent > .98 && sample(150).greenComponent > .98);
+      CHECK(sample(80).redComponent < .9 && sample(80).blueComponent > .9);
+    }
+    // A point 30px along both axes from a corner center lies outside the
+    // 40px circle but inside a superellipse of exponent 2^1.5.
+    for (NSString *curve in @[@"round", @"superellipse(1.5)", @"superellipse(1)"]) {
+      form[@"nodes"] = @[
+        node(0, -1, @"", @[@1], @[]),
+        node(1, 0, @"div", @[@2], @[rule(@"display", @"grid"), rule(@"height", @"100%"),
+                                    rule(@"place-items", @"center"), rule(@"background", @"white")]),
+        node(2, 1, @"div", @[], @[rule(@"width", @"100px"), rule(@"height", @"80px"),
+                                  rule(@"border-radius", @"40px"), rule(@"corner-shape", curve),
+                                  rule(@"background", @"#0000ff")])
+      ];
+      data = encode();
+      CHECK(pcc_gui_document_present(window, data.bytes, data.length) == 0);
+      [view cacheDisplayInRect:view.bounds toBitmapImageRep:bitmap];
+      NSColor *edge = [[bitmap colorAtX:floor(110 * bitmap.pixelsWide / view.bounds.size.width)
+                                       y:floor(70 * bitmap.pixelsHigh / view.bounds.size.height)]
+                       colorUsingColorSpace:NSColorSpace.sRGBColorSpace];
+      CHECK([curve isEqual:@"superellipse(1.5)"] ? edge.redComponent < .35 : edge.redComponent > .65);
     }
     // A stable author scrollbar occupies client width without increasing
     // the outer width. Its pseudo-element style cannot leak onto the host.
