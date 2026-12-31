@@ -76,6 +76,12 @@ class RawMemory:
     def global_value(self, name):
         return self.load(self.globals[name], 0, 8)
 
+    def atomic_rmw(self, op, address, offset, value, order):
+        assert (op, order) == ("add", "relaxed")
+        previous = self.load(address, offset, 8)
+        self.store(address, offset, previous + value, 8)
+        return previous
+
     def source(self, value):
         address = self.allocate(len(value) + 1)
         self.write(address, value + b"\0")
@@ -97,6 +103,8 @@ def load_kernel():
         "calloc": memory.calloc,
         "free": memory.free,
         "define_global_i64": memory.define_global,
+        "define_thread_local_ptr_null": lambda name: memory.define_global(name, 0),
+        "atomic_rmw_i64": memory.atomic_rmw,
         "global_addr": lambda name: memory.globals[name],
         "int_to_ptr": lambda value: value,
         "ptr_to_int": lambda value: value,
@@ -107,6 +115,7 @@ def load_kernel():
         "store_i64": lambda address, offset, value: memory.store(address, offset, value, 8),
         "memcpy": lambda destination, source, size: memory.write(destination, memory.read(source, size)),
         "call_i64_i64": lambda callback, value: memory.callbacks[callback](value),
+        "call_i32_ptr1": lambda callback, payload: memory.callbacks[callback](payload),
         "stack_alloc": memory.allocate,
     }
     tree = ast.parse(KIT.read_text(encoding="utf-8"), filename=str(KIT))
@@ -115,6 +124,120 @@ def load_kernel():
     tree.body = [statement for statement in tree.body if not isinstance(statement, (ast.Import, ast.ImportFrom))]
     exec(compile(tree, str(KIT), "exec"), namespace)
     return SimpleNamespace(**namespace), memory, exports
+
+
+class SurfaceTests(unittest.TestCase):
+    def setUp(self):
+        self.kit, self.mem, self.exports = load_kernel()
+        self.assertEqual(self.kit.pcc_kit_init(3), 0)
+        self.default = self.kit.pcc_kit_create(-1)
+        self.kit.pcc_kit_focus(self.default)
+
+    def run_on(self, handle, callback, arg=0):
+        self.mem.callbacks[101] = callback
+        return self.kit.pcc_kit_surface_run(handle, 101, arg)
+
+    def test_two_trees_and_default_own_nodes_input_text_and_callbacks(self):
+        k, m = self.kit, self.mem
+        removed = []
+        m.callbacks[201] = lambda node: removed.append(("first", node)) or 0
+        m.callbacks[202] = lambda node: removed.append(("second", node)) or 0
+        before = set(m.blocks)
+        first = k.pcc_kit_surface_create(2)
+        second = k.pcc_kit_surface_create(4)
+        self.assertGreater(first, 0)
+        self.assertNotEqual(first, second)
+        trees = {}
+
+        def build(hook):
+            root = k.pcc_kit_create(-1)
+            child = k.pcc_kit_create(root)
+            k.pcc_kit_set_removal_hook(hook)
+            k.pcc_kit_rect(root, 0, 0, 100, 100, 0)
+            source = m.source(b"abc")
+            self.assertEqual(k.pcc_kit_text_copy(child, 0, 0, source, 3, 16, 0), 0)
+            m.free(source)
+            trees[hook] = root, child, k._n8(child, 120)
+            k.pcc_kit_focus(child)
+            k.pcc_kit_key_handler(child, 1)
+            self.assertEqual(k.pcc_kit_hover(root, 1, 1, 1), child)
+            return k.pcc_kit_available_nodes()
+
+        self.assertEqual(self.run_on(first, build, 201), 0)
+        self.assertEqual(self.run_on(second, build, 202), 2)
+        a, a_child, a_text = trees[201]
+        b, b_child, b_text = trees[202]
+        self.assertEqual(len({self.default, a, b, a_child, b_child}), 5)
+
+        def check_second(_):
+            self.assertEqual(k.pcc_kit_is_valid(a), 0)
+            self.assertEqual(k.pcc_kit_is_valid(self.default), 0)
+            self.assertEqual(k.pcc_kit_create(a_child), -2)
+            self.assertEqual(k.pcc_kit_destroy_subtree(a), -1)
+            k.pcc_kit_focus(a_child)
+            self.assertEqual(k.pcc_kit_hover(a, 1, 1, 1), -1)
+            self.assertEqual(k.pcc_kit_hovered(b_child), 1)
+            self.assertEqual(k.pcc_kit_key_event(1, 1), b_child)
+            self.assertEqual(k.pcc_kit_live_nodes(), 2)
+            self.assertEqual(m.read(b_text, 4), b"abc\0")
+            return 37
+
+        self.assertEqual(self.run_on(second, check_second), 37)
+        self.assertEqual(k.pcc_kit_surface_destroy(first), 0)
+        self.assertEqual(removed, [("first", a_child), ("first", a)])
+        self.assertEqual(m.freed.count(a_text), 1)
+        self.assertEqual(k.pcc_kit_surface_destroy(first), -1)
+        self.assertEqual(self.run_on(first, check_second), -1)
+        self.assertEqual(self.run_on(second, check_second), 37)
+        self.assertEqual(k.pcc_kit_surface_destroy(second), 0)
+        self.assertEqual(removed[-2:], [("second", b_child), ("second", b)])
+        self.assertEqual(m.freed.count(b_text), 1)
+        self.assertEqual(k.pcc_kit_is_valid(b), 0)
+        self.assertEqual(k.pcc_kit_live_nodes(), 1)
+        self.assertEqual(k.pcc_kit_focused(self.default), 1)
+        self.assertEqual(set(m.blocks), before)
+
+    def test_failed_creation_and_reentry_preserve_the_owner(self):
+        k, m = self.kit, self.mem
+        self.assertEqual(self.exports["pcc_kit_surface_create"], ("i64", ("i64",)))
+        self.assertEqual(self.exports["pcc_kit_surface_run"], ("i32", ("i64", "ptr", "ptr")))
+        self.assertEqual(self.exports["pcc_kit_surface_destroy"], ("i32", ("i64",)))
+        handle = k.pcc_kit_surface_create(1)
+        before = {addr: bytes(data) for addr, data in m.blocks.items()}
+        for offset in (1, 2, 3):
+            m.fail_on_call = m.calloc_calls + offset
+            self.assertEqual(k.pcc_kit_surface_create(1), -2)
+            self.assertEqual({addr: bytes(data) for addr, data in m.blocks.items()}, before)
+        self.assertEqual(k.pcc_kit_surface_create(0), -1)
+        self.assertEqual(k.pcc_kit_surface_run(handle, 0, 0), -1)
+
+        def visit(_):
+            self.assertEqual(k.pcc_kit_surface_run(handle, 101, 0), -3)
+            self.assertEqual(k.pcc_kit_surface_create(1), -3)
+            self.assertEqual(k.pcc_kit_surface_destroy(handle), -3)
+            self.assertEqual(k.pcc_kit_init(8), -3)
+            node = k.pcc_kit_create(-1)
+            self.assertEqual(k.pcc_kit_destroy_subtree(node), 1)
+            self.assertNotEqual(k.pcc_kit_create(-1), node)
+            self.assertEqual(k.pcc_kit_is_valid(node), 0)
+            raise RuntimeError("callback failed")
+
+        with self.assertRaisesRegex(RuntimeError, "callback failed"):
+            self.run_on(handle, visit)
+        self.assertEqual(k.pcc_kit_focused(self.default), 1)
+        self.assertEqual(self.run_on(handle, lambda arg: -42), -42)
+        self.assertEqual(k.pcc_kit_surface_destroy(handle), 0)
+
+    def test_handle_is_local_to_the_creating_thread(self):
+        k, m = self.kit, self.mem
+        handle = k.pcc_kit_surface_create(2)
+        owner = m.globals["pcc_kit_surfaces"]
+        m.define_global("pcc_kit_surfaces", 0)
+        self.assertEqual(self.run_on(handle, lambda arg: 9), -1)
+        self.assertEqual(k.pcc_kit_surface_destroy(handle), -1)
+        m.free(m.globals["pcc_kit_surfaces"])
+        m.globals["pcc_kit_surfaces"] = owner
+        self.assertEqual(k.pcc_kit_surface_destroy(handle), 0)
 
 
 class OwnedTextTests(unittest.TestCase):

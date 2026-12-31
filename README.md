@@ -10,6 +10,27 @@ It is an ordinary pcc package. An application does `import pcc_gui`, and
 `pcc1` compiles the framework into the program together with the application
 code. Nothing is prebuilt and nothing is linked from outside the compiler.
 
+## Embedded composition trees
+
+On an engine thread, `pcc_kit_surface_create(capacity)` allocates an independent
+node pool with its own text storage, focus, hover and removal hook. Pass its
+positive handle to `pcc_kit_surface_run(handle, callback, payload)`. Inside the
+synchronous `int32_t callback(void *)`, the existing kernel calls operate on
+that tree. The default tree resumes on return, including error returns.
+Destroy each handle on its creating thread before the thread exits. Callbacks
+must return before the next surface operation and must keep borrowed data
+valid. Node identifiers are opaque and belong to the tree that created them.
+
+This interface isolates kernel trees. Component registries, schedulers and
+application lifecycles still have their existing process-wide scope.
+See the [two-tree example](examples/kernel_surfaces/two_trees.py) and
+[ABI and ownership contract](pcc_gui/gui_declarative_contract_v1.json).
+
+```sh
+PCC_PACKAGE_SITE="$PWD" pcc1 examples/kernel_surfaces/two_trees.py -o two-trees
+./two-trees
+```
+
 ## Document window host
 
 Applications can also supply a renderer executable that writes live document

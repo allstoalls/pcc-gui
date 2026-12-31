@@ -1,9 +1,10 @@
 """Canonical pcc-Python composition-tree GUI kernel.
 
-The kernel owns a bounded, reclaimable render tree.  A node id is a stable
+The default tree is bounded and reclaimable. Its node id is a stable
 generation/index pair: the first generation intentionally has generation zero
 so legacy callers still observe ids 0, 1, 2, ...; a recycled slot receives a
-different id and stale ids are rejected.
+different id and stale ids are rejected. Explicit surfaces use opaque node
+ids with a separate tag and never share storage with the default tree.
 
 Node record (208 bytes):
   parent@0 first_child@8 next@16 prev@24
@@ -36,9 +37,12 @@ __pcc_runtime_port__ = True
 
 from pcc.extern import c_abi_typed_export, c_ptr
 from pcc.unsafe import (
+    atomic_rmw_i64,
     calloc,
+    call_i32_ptr1,
     call_i64_i64,
     define_global_i64,
+    define_thread_local_ptr_null,
     free,
     global_addr,
     int_to_ptr,
@@ -72,22 +76,86 @@ define_global_i64("pcc_kit_focus_node", -1)
 define_global_i64("pcc_kit_hover_node", -1)
 define_global_i64("pcc_kit_removal_hook", 0)
 
+# Each engine thread owns a list head and its callback's surface. Records
+# hold the nine kernel cells at 0..64, a handle at 72 and a link at 80.
+# A handle never exposes a pointer. Only its creating thread can resolve it.
+define_thread_local_ptr_null("pcc_kit_surfaces")
+define_thread_local_ptr_null("pcc_kit_active_surface")
+define_global_i64("pcc_kit_serial", 0)
+SURFACE_SIZE = 88
+SURFACE_HANDLE = 72
+SURFACE_NEXT = 80
+
+
+def _active_surface() -> int:
+    return load_i64(global_addr("pcc_kit_active_surface"), 0)
+
+
+def _cell(default: c_ptr, offset: int) -> c_ptr:
+    active = _active_surface()
+    if active == 0:
+        return default
+    return int_to_ptr(active + offset)
+
+
+def _pool_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_pool"), 0)
+
+
+def _owned_text_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_owned_text"), 8)
+
+
+def _count_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_count"), 16)
+
+
+def _live_count_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_live_count"), 24)
+
+
+def _cap_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_cap"), 32)
+
+
+def _free_head_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_free_head"), 40)
+
+
+def _focus_node_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_focus_node"), 48)
+
+
+def _hover_node_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_hover_node"), 56)
+
+
+def _removal_hook_cell() -> c_ptr:
+    return _cell(global_addr("pcc_kit_removal_hook"), 64)
+
+
+def _serial() -> int:
+    # 13 slot bits and one tag bit leave 49 positive identity bits. Never
+    # reissue an identity after a slot or a surface is reclaimed.
+    value = atomic_rmw_i64("add", global_addr("pcc_kit_serial"), 0, 1, "relaxed") + 1
+    if value <= 0 or value > 0x1FFFFFFFFFFFF:
+        return -1
+    return value
+
 
 def _slot(node_id: int) -> int:
-    return node_id & 0xFFFFFFFF
-
-
-def _generation(node_id: int) -> int:
-    return (node_id >> 32) & 0x7FFFFFFF
+    return node_id & 0x1FFF
 
 
 def _make_id(idx: int) -> int:
     gen = load_i64(int_to_ptr(_slot_addr(idx)), 128)
+    if _active_surface() != 0:
+        return (gen << 14) | 0x2000 | idx
     return (gen << 32) | idx
 
 
 def _slot_addr(idx: int) -> int:
-    return load_i64(global_addr("pcc_kit_pool"), 0) + idx * NODE_SIZE
+    return load_i64(_pool_cell(), 0) + idx * NODE_SIZE
 
 
 def _node_addr(node_id: int) -> int:
@@ -115,18 +183,18 @@ def _valid(node_id: int) -> int:
     if node_id < 0:
         return 0
     idx = _slot(node_id)
-    count = load_i64(global_addr("pcc_kit_count"), 0)
+    count = load_i64(_count_cell(), 0)
     if idx < 0 or idx >= count:
         return 0
     if load_i32(int_to_ptr(_slot_addr(idx)), 136) == 0:
         return 0
-    if load_i64(int_to_ptr(_slot_addr(idx)), 128) != _generation(node_id):
+    if _make_id(idx) != node_id:
         return 0
     return 1
 
 
 def _release_owned_text(node_id: int) -> None:
-    owners = load_i64(global_addr("pcc_kit_owned_text"), 0)
+    owners = load_i64(_owned_text_cell(), 0)
     if owners == 0:
         return
     owner_slot = int_to_ptr(owners + _slot(node_id) * 8)
@@ -192,6 +260,12 @@ def _would_cycle(parent: int, child: int) -> int:
 
 @c_abi_typed_export("pcc_kit_init", "i32", ("i64",))
 def pcc_kit_init(cap: int) -> int:
+    if _active_surface() != 0:
+        return -3
+    return _init_tree(cap)
+
+
+def _init_tree(cap: int) -> int:
     if cap <= 0 or cap > 8192:
         return -1
     # Reserve both new arenas before retiring anything in the current tree.
@@ -202,9 +276,23 @@ def pcc_kit_init(cap: int) -> int:
     if ptr_is_null(owners):
         free(pool)
         return -2
-    old_pool = load_i64(global_addr("pcc_kit_pool"), 0)
-    old_owners = load_i64(global_addr("pcc_kit_owned_text"), 0)
-    count = load_i64(global_addr("pcc_kit_count"), 0)
+    _release_arenas()
+    store_i64(_pool_cell(), 0, ptr_to_int(pool))
+    store_i64(_owned_text_cell(), 0, ptr_to_int(owners))
+    store_i64(_cap_cell(), 0, cap)
+    store_i64(_count_cell(), 0, 0)
+    store_i64(_live_count_cell(), 0, 0)
+    store_i64(_free_head_cell(), 0, -1)
+    store_i64(_focus_node_cell(), 0, -1)
+    store_i64(_hover_node_cell(), 0, -1)
+    store_i64(_removal_hook_cell(), 0, 0)
+    return 0
+
+
+def _release_arenas() -> None:
+    old_pool = load_i64(_pool_cell(), 0)
+    old_owners = load_i64(_owned_text_cell(), 0)
+    count = load_i64(_count_cell(), 0)
     idx = 0
     while idx < count:
         _release_owned_text(idx)
@@ -213,16 +301,68 @@ def pcc_kit_init(cap: int) -> int:
         free(int_to_ptr(old_owners))
     if old_pool != 0:
         free(int_to_ptr(old_pool))
-    store_i64(global_addr("pcc_kit_pool"), 0, ptr_to_int(pool))
-    store_i64(global_addr("pcc_kit_owned_text"), 0, ptr_to_int(owners))
-    store_i64(global_addr("pcc_kit_cap"), 0, cap)
-    store_i64(global_addr("pcc_kit_count"), 0, 0)
-    store_i64(global_addr("pcc_kit_live_count"), 0, 0)
-    store_i64(global_addr("pcc_kit_free_head"), 0, -1)
-    store_i64(global_addr("pcc_kit_focus_node"), 0, -1)
-    store_i64(global_addr("pcc_kit_hover_node"), 0, -1)
-    store_i64(global_addr("pcc_kit_removal_hook"), 0, 0)
+
+
+@c_abi_typed_export("pcc_kit_surface_create", "i64", ("i64",))
+def pcc_kit_surface_create(cap: int) -> int:
+    """Create a tree on the current engine thread, leaving its default intact."""
+    if _active_surface() != 0:
+        return -3
+    if cap <= 0 or cap > 8192:
+        return -1
+    record = calloc(SURFACE_SIZE, 1)
+    if ptr_is_null(record):
+        return -2
+    context = global_addr("pcc_kit_active_surface")
+    store_i64(context, 0, ptr_to_int(record))
+    status = _init_tree(cap)
+    if status != 0:
+        store_i64(context, 0, 0)
+        free(record)
+        return status
+    handle = _serial()
+    if handle < 0:
+        _release_arenas()
+        store_i64(context, 0, 0)
+        free(record)
+        return -2
+    store_i64(record, SURFACE_HANDLE, handle)
+    store_i64(record, SURFACE_NEXT, load_i64(global_addr("pcc_kit_surfaces"), 0))
+    store_i64(global_addr("pcc_kit_surfaces"), 0, ptr_to_int(record))
+    store_i64(context, 0, 0)
+    return handle
+
+
+def _find_surface(handle: int, unlink: int) -> int:
+    if handle <= 0:
+        return 0
+    link = global_addr("pcc_kit_surfaces")
+    current = load_i64(link, 0)
+    while current != 0:
+        record = int_to_ptr(current)
+        if load_i64(record, SURFACE_HANDLE) == handle:
+            if unlink != 0:
+                store_i64(link, 0, load_i64(record, SURFACE_NEXT))
+            return current
+        link = int_to_ptr(current + SURFACE_NEXT)
+        current = load_i64(link, 0)
     return 0
+
+
+@c_abi_typed_export("pcc_kit_surface_run", "i32", ("i64", "ptr", "ptr"))
+def pcc_kit_surface_run(handle: int, callback: c_ptr, payload: c_ptr) -> int:
+    """Borrow this tree for a synchronous i32(void *) callback."""
+    if _active_surface() != 0:
+        return -3
+    record = _find_surface(handle, 0)
+    if record == 0 or ptr_is_null(callback):
+        return -1
+    context = global_addr("pcc_kit_active_surface")
+    store_i64(context, 0, record)
+    try:
+        return call_i32_ptr1(callback, payload)
+    finally:
+        store_i64(context, 0, 0)
 
 
 @c_abi_typed_export("pcc_kit_is_valid", "i32", ("i64",))
@@ -232,14 +372,14 @@ def pcc_kit_is_valid(node_id: int) -> int:
 
 @c_abi_typed_export("pcc_kit_live_nodes", "i64", ())
 def pcc_kit_live_nodes() -> int:
-    return load_i64(global_addr("pcc_kit_live_count"), 0)
+    return load_i64(_live_count_cell(), 0)
 
 
 @c_abi_typed_export("pcc_kit_available_nodes", "i64", ())
 def pcc_kit_available_nodes() -> int:
     """Return the number of slots that can be allocated without mutation."""
-    cap = load_i64(global_addr("pcc_kit_cap"), 0)
-    live = load_i64(global_addr("pcc_kit_live_count"), 0)
+    cap = load_i64(_cap_cell(), 0)
+    live = load_i64(_live_count_cell(), 0)
     if cap <= live:
         return 0
     return cap - live
@@ -301,27 +441,37 @@ def pcc_kit_node_kind(node_id: int, kind: int) -> int:
 def pcc_kit_create(parent: int) -> int:
     if parent >= 0 and _valid(parent) == 0:
         return -2
-    free_head = load_i64(global_addr("pcc_kit_free_head"), 0)
+    active = _active_surface()
+    serial = 0
+    if active != 0:
+        if load_i64(int_to_ptr(active), SURFACE_HANDLE) == 0:
+            return -3
+        serial = _serial()
+        if serial < 0:
+            return -1
+    free_head = load_i64(_free_head_cell(), 0)
     if free_head >= 0:
         idx = free_head
         store_i64(
-            global_addr("pcc_kit_free_head"),
+            _free_head_cell(),
             0,
             load_i64(int_to_ptr(_slot_addr(idx)), 144),
         )
     else:
-        count = load_i64(global_addr("pcc_kit_count"), 0)
-        cap = load_i64(global_addr("pcc_kit_cap"), 0)
+        count = load_i64(_count_cell(), 0)
+        cap = load_i64(_cap_cell(), 0)
         if count >= cap:
             return -1
         idx = count
-        store_i64(global_addr("pcc_kit_count"), 0, count + 1)
+        store_i64(_count_cell(), 0, count + 1)
+    if active != 0:
+        store_i64(int_to_ptr(_slot_addr(idx)), 128, serial)
     node_id = _make_id(idx)
     _reset_slot(node_id, -1)
     store_i64(
-        global_addr("pcc_kit_live_count"),
+        _live_count_cell(),
         0,
-        load_i64(global_addr("pcc_kit_live_count"), 0) + 1,
+        load_i64(_live_count_cell(), 0) + 1,
     )
     if parent >= 0:
         if pcc_kit_append_child(parent, node_id) != 0:
@@ -460,7 +610,7 @@ def pcc_kit_replace_children(parent: int, ordered_nodes, count: int) -> int:
 
 @c_abi_typed_export("pcc_kit_set_removal_hook", "void", ("ptr",))
 def pcc_kit_set_removal_hook(hook) -> None:
-    store_i64(global_addr("pcc_kit_removal_hook"), 0, ptr_to_int(hook))
+    store_i64(_removal_hook_cell(), 0, ptr_to_int(hook))
 
 
 def _destroy_subtree(node_id: int) -> int:
@@ -475,11 +625,11 @@ def _destroy_subtree(node_id: int) -> int:
             removed = removed + child_removed
         child = nxt
     pcc_kit_detach(node_id)
-    if load_i64(global_addr("pcc_kit_focus_node"), 0) == node_id:
-        store_i64(global_addr("pcc_kit_focus_node"), 0, -1)
-    if load_i64(global_addr("pcc_kit_hover_node"), 0) == node_id:
-        store_i64(global_addr("pcc_kit_hover_node"), 0, -1)
-    hook = load_i64(global_addr("pcc_kit_removal_hook"), 0)
+    if load_i64(_focus_node_cell(), 0) == node_id:
+        store_i64(_focus_node_cell(), 0, -1)
+    if load_i64(_hover_node_cell(), 0) == node_id:
+        store_i64(_hover_node_cell(), 0, -1)
+    hook = load_i64(_removal_hook_cell(), 0)
     if hook != 0:
         call_i64_i64(int_to_ptr(hook), node_id)
     _release_owned_text(node_id)
@@ -492,12 +642,12 @@ def _destroy_subtree(node_id: int) -> int:
     _s8(node_id, 8, -1)
     _s8(node_id, 16, -1)
     _s8(node_id, 24, -1)
-    _s8(node_id, 144, load_i64(global_addr("pcc_kit_free_head"), 0))
-    store_i64(global_addr("pcc_kit_free_head"), 0, idx)
+    _s8(node_id, 144, load_i64(_free_head_cell(), 0))
+    store_i64(_free_head_cell(), 0, idx)
     store_i64(
-        global_addr("pcc_kit_live_count"),
+        _live_count_cell(),
         0,
-        load_i64(global_addr("pcc_kit_live_count"), 0) - 1,
+        load_i64(_live_count_cell(), 0) - 1,
     )
     return removed
 
@@ -505,7 +655,36 @@ def _destroy_subtree(node_id: int) -> int:
 @c_abi_typed_export("pcc_kit_destroy_subtree", "i64", ("i64",))
 def pcc_kit_destroy_subtree(node_id: int) -> int:
     """Destroy in deterministic child-before-parent order and return count."""
+    active = _active_surface()
+    if active != 0 and load_i64(int_to_ptr(active), SURFACE_HANDLE) == 0:
+        return -3
     return _destroy_subtree(node_id)
+
+
+@c_abi_typed_export("pcc_kit_surface_destroy", "i32", ("i64",))
+def pcc_kit_surface_destroy(handle: int) -> int:
+    """Retire the handle before delivering any child-before-parent removals."""
+    if _active_surface() != 0:
+        return -3
+    record = _find_surface(handle, 1)
+    if record == 0:
+        return -1
+    context = global_addr("pcc_kit_active_surface")
+    store_i64(context, 0, record)
+    store_i64(int_to_ptr(record), SURFACE_HANDLE, 0)
+    try:
+        count = load_i64(_count_cell(), 0)
+        idx = 0
+        while idx < count:
+            node = _make_id(idx)
+            if _valid(node) != 0 and _n8(node, 0) < 0:
+                _destroy_subtree(node)
+            idx = idx + 1
+    finally:
+        _release_arenas()
+        store_i64(context, 0, 0)
+        free(int_to_ptr(record))
+    return 0
 
 
 @c_abi_typed_export("pcc_kit_rect", "void", ("i64", "i64", "i64", "i64", "i64", "i32"))
@@ -569,7 +748,7 @@ def pcc_kit_text_copy(node_id: int, x: int, y: int, text_ptr, tlen: int, font: i
         memcpy(copied, text_ptr, tlen)
         owned = ptr_to_int(copied)
     _release_owned_text(node_id)
-    owners = load_i64(global_addr("pcc_kit_owned_text"), 0)
+    owners = load_i64(_owned_text_cell(), 0)
     store_i64(int_to_ptr(owners + _slot(node_id) * 8), 0, owned)
     _set_text(node_id, x, y, int_to_ptr(owned), tlen, font, color)
     return 0
@@ -914,7 +1093,7 @@ def pcc_kit_handler(node_id: int, on: int) -> None:
 @c_abi_typed_export("pcc_kit_focus", "void", ("i64",))
 def pcc_kit_focus(node_id: int) -> None:
     if node_id < 0 or _valid(node_id) != 0:
-        store_i64(global_addr("pcc_kit_focus_node"), 0, node_id)
+        store_i64(_focus_node_cell(), 0, node_id)
 
 
 @c_abi_typed_export("pcc_kit_key_handler", "void", ("i64", "i32"))
@@ -927,14 +1106,14 @@ def pcc_kit_key_handler(node_id: int, on: int) -> None:
 
 @c_abi_typed_export("pcc_kit_focused", "i32", ("i64",))
 def pcc_kit_focused(node_id: int) -> int:
-    if _valid(node_id) != 0 and load_i64(global_addr("pcc_kit_focus_node"), 0) == node_id:
+    if _valid(node_id) != 0 and load_i64(_focus_node_cell(), 0) == node_id:
         return 1
     return 0
 
 
 @c_abi_typed_export("pcc_kit_key_event", "i64", ("i64", "i64"))
 def pcc_kit_key_event(key: int, etype: int) -> int:
-    cur = load_i64(global_addr("pcc_kit_focus_node"), 0)
+    cur = load_i64(_focus_node_cell(), 0)
     while cur >= 0 and _valid(cur) != 0:
         if (_n8(cur, 200) & 2) != 0:
             return cur
@@ -1058,22 +1237,24 @@ def pcc_kit_route_event(root: int, x: int, y: int, etype: int) -> int:
 
 @c_abi_typed_export("pcc_kit_hover", "i64", ("i64", "i64", "i64", "i32"))
 def pcc_kit_hover(root: int, x: int, y: int, on: int) -> int:
-    old = load_i64(global_addr("pcc_kit_hover_node"), 0)
+    if root >= 0 and _valid(root) == 0:
+        return -1
+    old = load_i64(_hover_node_cell(), 0)
     if old >= 0 and _valid(old) != 0:
         _s8(old, 200, _n8(old, 200) & -0x11)
-    store_i64(global_addr("pcc_kit_hover_node"), 0, -1)
+    store_i64(_hover_node_cell(), 0, -1)
     if on == 0:
         return -1
     hit = pcc_kit_hit(root, x, y)
     if hit >= 0:
         _s8(hit, 200, _n8(hit, 200) | 0x10)
-        store_i64(global_addr("pcc_kit_hover_node"), 0, hit)
+        store_i64(_hover_node_cell(), 0, hit)
     return hit
 
 
 @c_abi_typed_export("pcc_kit_hovered", "i32", ("i64",))
 def pcc_kit_hovered(node_id: int) -> int:
-    if _valid(node_id) != 0 and load_i64(global_addr("pcc_kit_hover_node"), 0) == node_id:
+    if _valid(node_id) != 0 and load_i64(_hover_node_cell(), 0) == node_id:
         return 1
     return 0
 

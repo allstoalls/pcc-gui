@@ -27,6 +27,17 @@
       "default": "x=0, y=0 when the bit is absent; payload words are unchanged"
     }
   },
+  "kernel_surface": {
+    "create": "i64 pcc_kit_surface_create(i64 capacity)",
+    "run": "i32 pcc_kit_surface_run(i64 handle, ptr callback, ptr payload)",
+    "destroy": "i32 pcc_kit_surface_destroy(i64 handle)",
+    "capacity": [1, 8192],
+    "owner": "creating engine thread, destroy before thread exit",
+    "callback": "synchronous i32(ptr), borrowed callback and payload, returns the callback status",
+    "errors": {"invalid": -1, "allocation": -2, "active": -3},
+    "identity": "opaque positive handles, surface nodes have a 49-bit serial, tag bit 13 and a 13-bit slot",
+    "teardown": "retire handle, invoke child-before-parent removal hooks, release owned text and arenas"
+  },
   "kernel_text": {
     "node_record_bytes": 208,
     "text_pointer_offset": 120,
@@ -297,7 +308,7 @@
   },
   "identity": {
     "component_id": "u64 packing generation in high 32 bits and arena index in low 32 bits",
-    "node_id": "u64 packing generation in high 32 bits and kernel pool index in low 32 bits",
+    "node_id": "default tree packs generation in high 32 bits and kernel pool index in low 32 bits. Explicit trees use kernel_surface.identity. Pass both forms as opaque u64.",
     "child": ["parent_component_id", "key", "node_kind"],
     "stale": "generation mismatch is STALE_NODE and never aliases a recycled record"
   },
