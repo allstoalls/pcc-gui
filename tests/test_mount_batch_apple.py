@@ -61,3 +61,30 @@ precondition(tree.rows.isEmpty && tree.revision == 4)
     subprocess.run(["xcrun", "swiftc", SWIFT / "MountBatch.swift",
                     main, "-o", tmp_path / "consumer"], check=True, timeout=60)
     subprocess.run([tmp_path / "consumer"], cwd=tmp_path, check=True, timeout=10)
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"), reason="requires Xcode")
+def test_apple_shutdown_can_veto_unsaved_work_and_finishes_once(tmp_path):
+    main = tmp_path / "Check.swift"
+    main.write_text("""
+import SwiftUI
+@main struct Check {
+    @MainActor static func main() {
+        var saves = 0
+        var closed = 0
+        let app = AppleApplication(EmptyView(), size: .zero, minimum: .zero, save: {
+            saves += 1
+            return saves > 1
+        }, shutdown: { closed += 1 })
+        precondition(!app.permitClose() && !app.finished && closed == 0)
+        precondition(app.permitClose())
+        app.finish()
+        app.finish()
+        precondition(app.permitClose() && saves == 2 && closed == 1)
+    }
+}
+""")
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", SWIFT / "AppleApplication.swift", main,
+                    "-o", tmp_path / "lifecycle"], check=True, timeout=60)
+    subprocess.run([tmp_path / "lifecycle"], check=True, timeout=10)

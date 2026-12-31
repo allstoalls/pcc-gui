@@ -81,7 +81,7 @@ def build_host(parent, target, host, module, *, headers=False):
     run("xcrun", "--sdk", sdk, "swiftc", "-swift-version", "5", "-sdk", sdk_path,
         "-target", triple, "-parse-as-library", "-module-name", module, "-emit-library",
         "-Xlinker", "-install_name", "-Xlinker", install, "-o", root / module,
-        *sorted(set(host.glob("*.swift")) | {HOST / "MountBatch.swift"}))
+        *sorted(set(host.glob("*.swift")) | {HOST / "MountBatch.swift", HOST / "AppleApplication.swift"}))
     return framework
 
 

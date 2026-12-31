@@ -86,6 +86,12 @@ for a UTF-8 edit. A negative callback result terminates the presentation
 session. [CheckForm](tests/apple/CheckForm.swift) can replace FormWindow
 in the test framework to verify the example with the same compiled engine.
 
+The shared [Apple application host](pcc_gui/native/apple/AppleApplication.swift)
+owns the main window, edit menu and shutdown. Closing the last Mac window,
+Command-W and Command-Q return to the Python entry for cleanup. A failed save
+can veto the request. Entering the background on iOS saves state and keeps
+the session available for foreground use.
+
 ## Document window host
 
 Applications can also supply a renderer executable that writes live document
