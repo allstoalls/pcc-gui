@@ -1,0 +1,63 @@
+"""Check the native consumer with bytes produced by the real kernel."""
+
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+
+import pytest
+
+from test_pcc_gui_kit_text_copy_host import load_kernel
+
+ROOT = Path(__file__).resolve().parents[1]
+SWIFT = ROOT / "pcc_gui" / "native" / "apple"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"), reason="requires Xcode")
+def test_swift_receives_owned_batches_after_surface_destruction(tmp_path):
+    kit, memory, _ = load_kernel()
+    surface = kit.pcc_kit_surface_create(8)
+    buffer = memory.allocate(1024)
+
+    def snapshot(out):
+        root = kit.pcc_kit_create(-1)
+        label = kit.pcc_kit_create(root)
+        for index, text in enumerate(["Hello", "你好\0🌎", "你好\0🌎", ""]):
+            data = text.encode()
+            if data:
+                assert kit.pcc_kit_text_copy(label, 3, 4, memory.source(data), len(data), 14, 0) == 0
+            size = kit.pcc_kit_surface_commit(root if data else -1, out, 1024)
+            assert size > 0
+            (tmp_path / str(index)).write_bytes(memory.read(out, size))
+        return 0
+
+    memory.callbacks[1] = snapshot
+    assert kit.pcc_kit_surface_run(surface, 1, buffer) == 0
+    assert kit.pcc_kit_surface_destroy(surface) == 0
+    main = tmp_path / "main.swift"
+    main.write_text(r'''
+import Foundation
+let batches = try (0..<4).map { try Data(contentsOf: URL(fileURLWithPath: String($0))) }
+var tree = MountedSurface()
+try tree.apply(batches[0])
+precondition(tree.consoleText == "Hello")
+for candidate in [batches[0], batches[2], batches[1].dropLast(), batches[1] + [0]] {
+    do { try tree.apply(candidate); fatalError("invalid delta committed") }
+    catch { precondition(tree.revision == 1 && tree.consoleText == "Hello") }
+}
+var wrong = batches[1]
+wrong[8] ^= 4
+do { try tree.apply(wrong); fatalError("foreign surface") } catch {}
+var cycle = batches[1]
+cycle.replaceSubrange(56..<64, with: cycle[48..<56])
+do { try tree.apply(cycle); fatalError("self parent") } catch {}
+try tree.apply(batches[1])
+try tree.apply(batches[2])
+precondition(tree.consoleText == "你好\0🌎" && tree.rows.count == 2)
+try tree.apply(batches[3])
+precondition(tree.rows.isEmpty && tree.revision == 4)
+''')
+    subprocess.run(["xcrun", "swiftc", SWIFT / "MountBatch.swift",
+                    main, "-o", tmp_path / "consumer"], check=True, timeout=60)
+    subprocess.run([tmp_path / "consumer"], cwd=tmp_path, check=True, timeout=10)

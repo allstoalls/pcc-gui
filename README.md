@@ -40,6 +40,25 @@ PCC_PACKAGE_SITE="$PWD" pcc1 examples/kernel_surfaces/two_trees.py -o two-trees
 ./two-trees
 ```
 
+The [Swift consumer](pcc_gui/native/apple/MountBatch.swift) applies the same
+wire format on iOS and macOS. It validates each complete tree before publishing
+it, including stale revisions, UTF-8 and sibling order. Applications can scope
+reactive state to an engine surface with [AppSession](pcc_gui/pcc_gui_session.py).
+An effect observes the signals read in its last call. Group input changes
+inside one dispatch to render once. Dispose the session before destroying its
+surface. [PCC Studio](https://github.com/allstoalls/pcc-studio) contains the
+editor, console, app lifecycle and Apple packaging.
+
+```python
+from pcc_gui_session import AppSession
+
+session = AppSession(surface=1)
+title = session.signal("New document")
+session.effect(lambda: print(title.value))
+session.dispatch(setattr, title, "Saved")
+session.close()
+```
+
 ## Document window host
 
 Applications can also supply a renderer executable that writes live document
