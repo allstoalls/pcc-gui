@@ -102,6 +102,21 @@ once. Set `keep_alive=True` to keep the application resident after the last
 window closes. The Dock icon reopens a fresh window. The v2 entry accepts
 these flags separately from the original single-window ABI.
 
+### Android form consumer
+
+[PccFormView](pcc_gui/native/android/PccFormView.java) renders the adaptive
+form roles with Android controls. Pass the engine's surface handle and an
+`Engine` callback on the UI thread. The caller supplies the engine and
+must call `close()` at teardown. The host retains keyed controls and avoids
+resetting the selection of an editor when an update echoes the same text.
+The [JVM test](tests/test_android_form.py) exercises the shared byte format
+without Android. An Android runtime, JNI binding, installable app and
+device interaction still need verification.
+
+```sh
+javac -proc:none -cp "$ANDROID_JAR" -d build/android pcc_gui/native/android/*.java
+```
+
 ## Document window host
 
 Applications can also supply a renderer executable that writes live document
