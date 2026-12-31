@@ -38,6 +38,19 @@
     "identity": "opaque positive handles, surface nodes have a 49-bit serial, tag bit 13 and a 13-bit slot",
     "teardown": "retire handle, invoke child-before-parent removal hooks, release owned text and arenas"
   },
+  "mount_batch": {
+    "commit": "i64 pcc_kit_surface_commit(i64 root, ptr output, i64 capacity_bytes)",
+    "version": 1,
+    "input": "Active explicit surface only. Pass a parentless arranged node or -1 for an empty tree.",
+    "result": "Positive byte length on success. -1 invalid, -2 allocation failure, otherwise negated required length. Failure preserves output and revision.",
+    "owner": "Caller provides 8-byte aligned writable storage and owns every output byte. The tree keeps a private comparison snapshot.",
+    "header_i64": ["version", "surface", "base_revision", "revision", "change_count", "removal_count"],
+    "row_i64": ["node", "parent", "previous_sibling", "kind", "x", "y", "width", "height", "flags", "argb", "scroll_y", "font_flags", "event_flags", "text_bytes"],
+    "flags": {"visible": 1, "clip_children": 2, "has_color": 4, "focused": 8},
+    "text": "UTF-8 follows each row, padded with zero bytes to an 8-byte boundary. The length excludes padding.",
+    "removals": "Removed i64 node identifiers follow all rows in reverse paint order, children before parents.",
+    "apply": "Match surface and base revision, replace changed rows by node identifier and remove retired identifiers. Resolve final sibling chains on the merged tree before displaying it."
+  },
   "kernel_text": {
     "node_record_bytes": 208,
     "text_pointer_offset": 120,

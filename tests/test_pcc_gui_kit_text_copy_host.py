@@ -8,6 +8,7 @@ out-of-bounds and double-free accesses.  This is not native/GC/render evidence.
 import ast
 import json
 from pathlib import Path
+import struct
 from types import SimpleNamespace
 import unittest
 
@@ -238,6 +239,146 @@ class SurfaceTests(unittest.TestCase):
         m.free(m.globals["pcc_kit_surfaces"])
         m.globals["pcc_kit_surfaces"] = owner
         self.assertEqual(k.pcc_kit_surface_destroy(handle), 0)
+
+
+class MountTests(unittest.TestCase):
+    def setUp(self):
+        self.k, self.m, exports = load_kernel()
+        self.assertEqual(exports["pcc_kit_surface_commit"], ("i64", ("i64", "ptr", "i64")))
+        self.contract = json.loads(CONTRACT.read_text())["mount_batch"]
+        self.out = self.m.allocate(2048)
+        self.handle = self.k.pcc_kit_surface_create(8)
+        self.rows = {}
+        self.version = 0
+
+    def run_callback(self, method):
+        self.m.callbacks[99] = method
+        self.assertEqual(self.k.pcc_kit_surface_run(self.handle, 99, self.out), 0)
+
+    def receive(self, size):
+        # Decode from the caller's buffer after the callback has returned.
+        data = self.m.read(self.out, size)
+        version, handle, base, revision, changes, removals = struct.unpack_from("<6q", data)
+        self.assertEqual((version, handle, base, revision),
+                         (self.contract["version"], self.handle, self.version, self.version + 1))
+        cursor = 48
+        updated = []
+        for _ in range(changes):
+            row = dict(zip(self.contract["row_i64"], struct.unpack_from("<14q", data, cursor), strict=True))
+            cursor += 112
+            length = row["text_bytes"]
+            row["text"] = data[cursor:cursor + length]
+            cursor += (length + 7) & -8
+            self.rows[row["node"]] = row
+            updated.append(row["node"])
+        removed = list(struct.unpack_from(f"<{removals}q", data, cursor))
+        self.assertEqual(cursor + removals * 8, len(data))
+        for node in removed:
+            del self.rows[node]
+        self.version = revision
+        return updated, removed
+
+    def test_text_outlives_nodes_and_surface_and_unchanged_rows_stay_local(self):
+        k, m = self.k, self.m
+        text = "测试\0🍎".encode()
+        source = m.source(text)
+        baseline = set(m.blocks)
+
+        def first(out):
+            self.root = k.pcc_kit_create(-1)
+            self.child = k.pcc_kit_create(self.root)
+            k.pcc_kit_rect(self.root, 0, 0, 100, 200, 0xFFFFFFFF)
+            k.pcc_kit_text(self.child, 2, 3, source, len(text), 16, 0xFF000000)
+            k.pcc_kit_focus(self.child)
+            self.size = k.pcc_kit_surface_commit(self.root, out, 2048)
+            return 0
+
+        self.run_callback(first)
+        m.write(source, b"Z")
+        self.assertEqual(self.receive(self.size), ([self.root, self.child], []))
+        self.assertEqual(self.rows[self.root]["argb"], 0xFFFFFFFF)
+        self.assertEqual(self.rows[self.child]["text"], text)
+        self.assertEqual(self.rows[self.child]["flags"], 1 | 4 | 8)
+
+        def second(out):
+            self.size = k.pcc_kit_surface_commit(self.root, out, 2048)
+            return 0
+
+        self.run_callback(second)
+        self.assertEqual(self.receive(self.size), ([self.child], []))
+        self.assertEqual(self.rows[self.child]["text"], b"Z" + text[1:])
+        self.run_callback(second)
+        self.assertEqual(self.receive(self.size), ([], []))
+        self.assertEqual(self.size, 48)
+
+        def last(out):
+            self.assertEqual(k.pcc_kit_text_copy(self.child, 1, 2, source, 1, 18, 42), 0)
+            self.size = k.pcc_kit_surface_commit(self.root, out, 2048)
+            return 0
+
+        self.run_callback(last)
+        m.free(source)
+        self.assertEqual(k.pcc_kit_surface_destroy(self.handle), 0)
+        self.assertEqual(self.receive(self.size), ([self.child], []))
+        self.assertEqual(self.rows[self.child]["text"], b"Z")
+        self.assertEqual(self.rows[self.child]["font_flags"], 18)
+        self.assertEqual(set(m.blocks), baseline - set(m.freed))
+        self.assertEqual(set(m.blocks), set(m.globals.values()) | {self.out})
+
+    def test_reorder_reparent_recycle_and_unmount(self):
+        k = self.k
+
+        def update(out):
+            if self.version == 0:
+                self.root = k.pcc_kit_create(-1)
+                self.left = k.pcc_kit_create(self.root)
+                self.right = k.pcc_kit_create(self.root)
+                self.child = k.pcc_kit_create(self.left)
+            elif self.version == 1:
+                self.assertEqual(k.pcc_kit_insert_before(self.root, self.right, self.left), 0)
+                self.assertEqual(k.pcc_kit_append_child(self.right, self.child), 0)
+            elif self.version == 2:
+                self.assertEqual(k.pcc_kit_destroy_subtree(self.right), 2)
+                self.new = k.pcc_kit_create(self.root)
+                self.assertEqual(k._slot(self.new), k._slot(self.right))
+            self.size = k.pcc_kit_surface_commit(self.root if self.version < 3 else -1, out, 2048)
+            return 0
+
+        self.run_callback(update)
+        self.assertEqual(self.receive(self.size), ([self.root, self.left, self.child, self.right], []))
+        self.run_callback(update)
+        self.assertEqual(self.receive(self.size), ([self.right, self.child, self.left], []))
+        self.assertEqual(self.rows[self.left]["previous_sibling"], self.right)
+        self.assertEqual(self.rows[self.child]["parent"], self.right)
+        self.run_callback(update)
+        self.assertEqual(self.receive(self.size), ([self.left, self.new], [self.child, self.right]))
+        self.run_callback(update)
+        self.assertEqual(self.receive(self.size), ([], [self.new, self.left, self.root]))
+        self.assertEqual(self.rows, {})
+        self.assertEqual(k.pcc_kit_surface_destroy(self.handle), 0)
+
+    def test_failures_preserve_bytes_and_baseline(self):
+        k, m = self.k, self.m
+        self.assertEqual(k.pcc_kit_surface_commit(-1, self.out, 2048), -1)
+
+        def visit(out):
+            root = k.pcc_kit_create(-1)
+            child = k.pcc_kit_create(root)
+            self.receive(k.pcc_kit_surface_commit(root, out, 2048))
+            k.pcc_kit_rect(child, 5, 6, 7, 8, 0)
+            before = {addr: bytes(data) for addr, data in m.blocks.items()}
+            self.assertEqual(k.pcc_kit_surface_commit(child, out, 2048), -1)
+            self.assertEqual(k.pcc_kit_surface_commit(root, 0, 0), -160)
+            self.assertEqual(k.pcc_kit_surface_commit(root, out, 159), -160)
+            m.fail_on_call = m.calloc_calls + 1
+            self.assertEqual(k.pcc_kit_surface_commit(root, out, 2048), -2)
+            self.assertEqual({addr: bytes(data) for addr, data in m.blocks.items()}, before)
+            self.assertEqual(self.receive(k.pcc_kit_surface_commit(root, out, 160)), ([child], []))
+            self.assertEqual(self.rows[child]["width"], 7)
+            return 0
+
+        self.run_callback(visit)
+        self.assertEqual(k.pcc_kit_surface_destroy(self.handle), 0)
 
 
 class OwnedTextTests(unittest.TestCase):

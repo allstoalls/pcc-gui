@@ -82,9 +82,13 @@ define_global_i64("pcc_kit_removal_hook", 0)
 define_thread_local_ptr_null("pcc_kit_surfaces")
 define_thread_local_ptr_null("pcc_kit_active_surface")
 define_global_i64("pcc_kit_serial", 0)
-SURFACE_SIZE = 88
+SURFACE_SIZE = 104
 SURFACE_HANDLE = 72
 SURFACE_NEXT = 80
+SURFACE_SNAPSHOT = 88
+SURFACE_REVISION = 96
+MOUNT_HEADER = 48
+MOUNT_ROW = 112
 
 
 def _active_surface() -> int:
@@ -681,10 +685,181 @@ def pcc_kit_surface_destroy(handle: int) -> int:
                 _destroy_subtree(node)
             idx = idx + 1
     finally:
+        snapshot = load_i64(int_to_ptr(record), SURFACE_SNAPSHOT)
+        if snapshot != 0:
+            free(int_to_ptr(snapshot))
         _release_arenas()
         store_i64(context, 0, 0)
         free(int_to_ptr(record))
     return 0
+
+
+def _mount_next(node: int) -> int:
+    """Walk one arranged root in paint order, without a recursive stack."""
+    child = _n8(node, 8)
+    if child >= 0:
+        return child
+    while node >= 0:
+        sibling = _n8(node, 16)
+        if sibling >= 0:
+            return sibling
+        node = _n8(node, 0)
+    return -1
+
+
+def _mount_length(node: int) -> int:
+    if _n4(node, 88) == 2:
+        return _n8(node, 104)
+    return 0
+
+
+def _mount_size(length: int) -> int:
+    return MOUNT_ROW + ((length + 7) & -8)
+
+
+def _write_mount_row(row: c_ptr, node: int) -> None:
+    # The public record is pointer-free. The parent and preceding sibling
+    # identify the insertion point even if both were created in this batch.
+    store_i64(row, 0, node)
+    store_i64(row, 8, _n8(node, 0))
+    store_i64(row, 16, _n8(node, 24))
+    store_i64(row, 24, _n4(node, 88))
+    store_i64(row, 32, _n8(node, 32))
+    store_i64(row, 40, _n8(node, 40))
+    store_i64(row, 48, _n8(node, 48))
+    store_i64(row, 56, _n8(node, 56))
+    flags = _n4(node, 80) | (_n4(node, 192) << 1) | (_n4(node, 196) << 2)
+    if load_i64(_focus_node_cell(), 0) == node:
+        flags = flags | 8
+    store_i64(row, 64, flags)
+    store_i64(row, 72, _n4(node, 92) & 0xFFFFFFFF)
+    store_i64(row, 80, _n8(node, 96))
+    store_i64(row, 88, _n8(node, 112))
+    store_i64(row, 96, _n8(node, 200))
+    length = _mount_length(node)
+    store_i64(row, 104, length)
+    if length > 0:
+        memcpy(int_to_ptr(ptr_to_int(row) + MOUNT_ROW), int_to_ptr(_n8(node, 120)), length)
+
+
+def _mount_lookup(snapshot: int, node: int) -> int:
+    if snapshot == 0:
+        return 0
+    offset = load_i64(int_to_ptr(snapshot), 8 + _slot(node) * 8)
+    if offset == 0 or load_i64(int_to_ptr(snapshot), offset) != node:
+        return 0
+    return snapshot + offset
+
+
+def _mount_changed(previous: int, row: c_ptr, size: int) -> int:
+    old = _mount_lookup(previous, load_i64(row, 0))
+    if old == 0 or load_i64(int_to_ptr(old), 104) != load_i64(row, 104):
+        return 1
+    # Both snapshots have zero-padded text, including embedded NULs.
+    offset = 8
+    while offset < size:
+        if load_i64(int_to_ptr(old), offset) != load_i64(row, offset):
+            return 1
+        offset = offset + 8
+    return 0
+
+
+@c_abi_typed_export("pcc_kit_surface_commit", "i64", ("i64", "ptr", "i64"))
+def pcc_kit_surface_commit(root: int, output: c_ptr, capacity: int) -> int:
+    """Publish changes since the last successful commit on this surface.
+
+    Supply a root after layout, or -1 for an empty tree. A short buffer
+    returns the negated byte requirement. Neither the previous snapshot
+    nor any output byte changes on failure. The caller owns the batch.
+    """
+    active = _active_surface()
+    if active == 0 or capacity < 0 or root < -1:
+        return -1
+    surface = int_to_ptr(active)
+    handle = load_i64(surface, SURFACE_HANDLE)
+    if handle == 0 or (root >= 0 and (_valid(root) == 0 or _n8(root, 0) >= 0)):
+        return -1
+    previous = load_i64(surface, SURFACE_SNAPSHOT)
+    revision = load_i64(surface, SURFACE_REVISION)
+    # Internal snapshots start with the byte extent and one offset per slot.
+    # Record order is independent of slot allocation and reuse.
+    start = 8 + load_i64(_cap_cell(), 0) * 8
+    total = start
+    node = root
+    while node >= 0:
+        length = _mount_length(node)
+        if length < 0 or length > 0x7FFFFFFFFFFFFFFF - total - MOUNT_ROW - MOUNT_HEADER - 7:
+            return -1
+        if length > 0 and _n8(node, 120) == 0:
+            return -1
+        total = total + _mount_size(length)
+        node = _mount_next(node)
+    staged = calloc(total, 1)
+    if ptr_is_null(staged):
+        return -2
+    base = ptr_to_int(staged)
+    store_i64(staged, 0, total)
+    offset = start
+    needed = MOUNT_HEADER
+    changed = 0
+    node = root
+    while node >= 0:
+        store_i64(staged, 8 + _slot(node) * 8, offset)
+        row = int_to_ptr(base + offset)
+        _write_mount_row(row, node)
+        size = _mount_size(load_i64(row, 104))
+        if _mount_changed(previous, row, size) != 0:
+            needed = needed + size
+            changed = changed + 1
+        offset = offset + size
+        node = _mount_next(node)
+
+    old_end = 0
+    if previous != 0:
+        old_end = load_i64(int_to_ptr(previous), 0)
+    removed = 0
+    offset = start
+    while offset < old_end:
+        row = int_to_ptr(previous + offset)
+        if _mount_lookup(base, load_i64(row, 0)) == 0:
+            removed = removed + 1
+        offset = offset + _mount_size(load_i64(row, 104))
+    needed = needed + removed * 8
+    if capacity < needed or ptr_is_null(output):
+        free(staged)
+        return -needed
+
+    # No remaining operation can fail. Place changes before deletions so
+    # a reparented child can leave an old parent before its removal.
+    store_i64(output, 0, 1)
+    store_i64(output, 8, handle)
+    store_i64(output, 16, revision)
+    store_i64(output, 24, revision + 1)
+    store_i64(output, 32, changed)
+    store_i64(output, 40, removed)
+    cursor = MOUNT_HEADER
+    offset = start
+    while offset < total:
+        row = int_to_ptr(base + offset)
+        size = _mount_size(load_i64(row, 104))
+        if _mount_changed(previous, row, size) != 0:
+            memcpy(int_to_ptr(ptr_to_int(output) + cursor), row, size)
+            cursor = cursor + size
+        offset = offset + size
+    cursor = needed
+    offset = start
+    while offset < old_end:
+        row = int_to_ptr(previous + offset)
+        node = load_i64(row, 0)
+        if _mount_lookup(base, node) == 0:
+            cursor = cursor - 8
+            store_i64(output, cursor, node)
+        offset = offset + _mount_size(load_i64(row, 104))
+    store_i64(surface, SURFACE_SNAPSHOT, base)
+    store_i64(surface, SURFACE_REVISION, revision + 1)
+    if previous != 0:
+        free(int_to_ptr(previous))
+    return needed
 
 
 @c_abi_typed_export("pcc_kit_rect", "void", ("i64", "i64", "i64", "i64", "i64", "i32"))

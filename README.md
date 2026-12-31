@@ -26,6 +26,15 @@ application lifecycles still have their existing process-wide scope.
 See the [two-tree example](examples/kernel_surfaces/two_trees.py) and
 [ABI and ownership contract](pcc_gui/gui_declarative_contract_v1.json).
 
+After layout, `pcc_kit_surface_commit(root, output, capacity_bytes)` emits
+one batch into caller-owned, eight-byte aligned storage. It compares the
+tree with its last successful snapshot and sends only changed rows and
+retired node IDs. UTF-8 bytes travel with their rows, so the host can queue
+the buffer without retaining the tree. Apply batches in revision order on
+the UI thread. Reject a different surface or a gap in the sequence. With a
+short buffer, retry with the returned negative size negated. Failure leaves
+the buffer and last successful snapshot unchanged.
+
 ```sh
 PCC_PACKAGE_SITE="$PWD" pcc1 examples/kernel_surfaces/two_trees.py -o two-trees
 ./two-trees
