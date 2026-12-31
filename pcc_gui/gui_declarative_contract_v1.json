@@ -47,6 +47,8 @@
     "header_i64": ["version", "surface", "base_revision", "revision", "change_count", "removal_count"],
     "row_i64": ["node", "parent", "previous_sibling", "kind", "x", "y", "width", "height", "flags", "argb", "scroll_y", "font_flags", "event_flags", "text_bytes"],
     "flags": {"visible": 1, "clip_children": 2, "has_color": 4, "focused": 8},
+    "event_flags": {"pointer": 1, "keyboard": 2, "control_role_shift": 8, "control_role_mask": 65280},
+    "control_roles": {"default": 0, "heading": 1, "label": 2, "input": 3, "primary": 4, "secondary": 5, "progress": 6, "caption": 7},
     "text": "UTF-8 follows each row, padded with zero bytes to an 8-byte boundary. The length excludes padding.",
     "removals": "Removed i64 node identifiers follow all rows in reverse paint order, children before parents.",
     "apply": "Match surface and base revision, replace changed rows by node identifier and remove retired identifiers. Resolve final sibling chains on the merged tree before displaying it."

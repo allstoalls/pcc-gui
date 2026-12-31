@@ -1,0 +1,120 @@
+"""Apple form host. Engine and view callbacks run on the same UI thread."""
+
+import sys
+
+import pcc_gui_kit
+from pcc_gui_form import Form
+from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_obj, c_ptr, c_rawptr, c_void, extern
+from pcc.unsafe import (
+    call_i32_ptr1, cstr, dynamic_library_open, dynamic_library_symbol, function_addr,
+    load_i64, load_ptr, ptr_add, ptr_is_null, stack_alloc, store_i64, store_ptr,
+)
+
+_new = extern("pcc_kit_surface_create", (c_int64,), c_int64)
+_run = extern("pcc_kit_surface_run", (c_int64, c_ptr, c_ptr), c_int32)
+_destroy = extern("pcc_kit_surface_destroy", (c_int64,), c_int32)
+_create = extern("pcc_kit_create", (c_int64,), c_int64)
+_remove = extern("pcc_kit_destroy_subtree", (c_int64,), c_int64)
+_reorder = extern("pcc_kit_replace_children", (c_int64, c_ptr, c_int64), c_int32)
+_copy = extern("pcc_kit_text_copy", (c_int64, c_int64, c_int64, c_ptr, c_int64, c_int64, c_int32), c_int32)
+_role = extern("pcc_kit_control_role", (c_int64, c_int64), c_int32)
+_click = extern("pcc_kit_handler", (c_int64, c_int32), c_void)
+_type = extern("pcc_kit_key_handler", (c_int64, c_int32), c_void)
+_commit = extern("pcc_kit_surface_commit", (c_int64, c_ptr, c_int64), c_int64)
+_text = extern("py_str_new", (c_rawptr, c_int64), c_obj)
+_utf8 = extern("py_str_utf8", (c_obj,), c_rawptr)
+_length = extern("py_str_byte_len", (c_obj,), c_int64)
+_forms = {}
+
+
+class _Adapter:
+    def create(self, parent):
+        node = _create(parent)
+        if node < 0:
+            raise RuntimeError("surface node capacity exhausted")
+        return node
+
+    def remove(self, node):
+        if _remove(node) < 0:
+            raise RuntimeError("cannot remove a stale control")
+
+    def update(self, row):
+        text = row.text
+        if _copy(row.node, 0, 0, _utf8(text), _length(text), 16, 0) != 0:
+            raise RuntimeError("cannot copy control text")
+        if _role(row.node, row.role) != 0:
+            raise RuntimeError("invalid role")
+        _click(row.node, 1 if row.role in (4, 5) else 0)
+        _type(row.node, 1 if row.role == 3 else 0)
+
+    def order(self, root, nodes):
+        count = len(nodes)
+        # One slot per node in the bounded form surface.
+        if count >= 512:
+            raise ValueError("form has more than 511 controls")
+        data = stack_alloc(4096)
+        for index in range(count):
+            store_i64(data, 8 * index, nodes[index])
+        if _reorder(root, data, count) != 0:
+            raise RuntimeError("invalid child order")
+
+
+@c_abi_typed_export("pcc_form_visit", "i32", ("ptr",))
+def visit(packet: c_ptr) -> int:
+    handle = load_i64(packet, 0)
+    form = _forms[handle]
+    revision = load_i64(packet, 8)
+    node = load_i64(packet, 16)
+    kind = load_i64(packet, 24)
+    length = load_i64(packet, 40)
+    if length < 0 or length > 1048576:
+        return -4
+    value = ""
+    if length:
+        value = _text(load_ptr(packet, 32), length)
+    if not form.event(revision, node, kind, value):
+        return -5
+    form.reconcile(_Adapter())
+    used = _commit(form.root, ptr_add(packet, 64), load_i64(packet, 48))
+    if used < 0:
+        return -6
+    store_i64(packet, 56, used)
+    form.revision += 1
+    return 0
+
+
+@c_abi_typed_export("pcc_form_receive", "i32", ("ptr",))
+def receive(packet: c_ptr) -> int:
+    try:
+        return _run(load_i64(packet, 0), function_addr("pcc_form_visit"), packet)
+    except BaseException as error:
+        print("Surface error", str(error), file=sys.stderr)
+        return -7
+
+
+def present(setup):
+    if sys.platform == "ios":
+        library = dynamic_library_open(cstr("@executable_path/Frameworks/PCCSurface.framework/PCCSurface"))
+    else:
+        library = dynamic_library_open(cstr("@executable_path/../Frameworks/PCCSurface.framework/PCCSurface"))
+    if ptr_is_null(library):
+        raise RuntimeError("cannot open the bundled PCCSurface framework")
+    start = dynamic_library_symbol(library, cstr("pcc_surface_present"))
+    if ptr_is_null(start):
+        raise RuntimeError("missing pcc_surface_present")
+    handle = _new(512)
+    if handle <= 0:
+        raise RuntimeError("cannot create surface")
+    try:
+        form = Form(handle, setup)
+        _forms[handle] = form
+        config = stack_alloc(16)
+        store_i64(config, 0, handle)
+        store_ptr(config, 8, function_addr("pcc_form_receive"))
+        try:
+            return call_i32_ptr1(start, config)
+        finally:
+            del _forms[handle]
+            form.close()
+    finally:
+        _destroy(handle)

@@ -59,6 +59,33 @@ session.dispatch(setattr, title, "Saved")
 session.close()
 ```
 
+### Native Python forms
+
+[Focus form](examples/kernel_surfaces/focus_form.py) declares controls and
+their callbacks in Python. The same script drives a native text field,
+buttons and a progress indicator on macOS and iOS. A form has one ordered
+list of controls. Keys retain identity across updates. An interaction
+belongs to one surface, node and displayed revision. Use short synchronous
+callbacks on the UI thread. The Swift host builds adaptive controls and the
+Python engine keeps the application state.
+
+With full Xcode selected and `PCC_RUNTIME_ARCHIVE` exported for the
+requested target, build into a fresh output path.
+
+```sh
+env -u LC_ALL uv run python tools/package_apple.py --target simulator --out /tmp/Focus.app
+env -u LC_ALL uv run python tools/package_apple.py --xcframework --out /tmp/PCCSurface.xcframework
+```
+
+Use `--entry` for another form. The targets are `mac`, `simulator` and
+`device`. PCC compiles the application. Xcode builds the Swift framework.
+Only a provisioned device build can be installed on an iPhone. The C
+interface is in [PCCSurface.h](pcc_gui/native/apple/PCCSurface.h).
+The callback receives kind 0 for the first commit, 1 for activation and 2
+for a UTF-8 edit. A negative callback result terminates the presentation
+session. [CheckForm](tests/apple/CheckForm.swift) can replace FormWindow
+in the test framework to verify the example with the same compiled engine.
+
 ## Document window host
 
 Applications can also supply a renderer executable that writes live document
