@@ -25,6 +25,28 @@ _text = extern("py_str_new", (c_rawptr, c_int64), c_obj)
 _utf8 = extern("py_str_utf8", (c_obj,), c_rawptr)
 _length = extern("py_str_byte_len", (c_obj,), c_int64)
 _forms = {}
+_setups = {}
+
+
+def _open_form(setup):
+    handle = _new(512)
+    if handle <= 0:
+        raise RuntimeError("cannot create surface")
+    try:
+        _forms[handle] = Form(handle, setup)
+        return handle
+    except BaseException:
+        _destroy(handle)
+        raise
+
+
+def _close_form(handle):
+    form = _forms.pop(handle, None)
+    if form is not None:
+        try:
+            form.close()
+        finally:
+            _destroy(handle)
 
 
 class _Adapter:
@@ -86,35 +108,48 @@ def visit(packet: c_ptr) -> int:
 @c_abi_typed_export("pcc_form_receive", "i32", ("ptr",))
 def receive(packet: c_ptr) -> int:
     try:
-        return _run(load_i64(packet, 0), function_addr("pcc_form_visit"), packet)
+        handle = load_i64(packet, 0)
+        kind = load_i64(packet, 24)
+        if kind == 3:
+            if handle not in _setups:
+                return -8
+            store_i64(packet, 0, _open_form(_setups[handle]))
+            return 0
+        if kind == 4:
+            if handle not in _forms:
+                return -8
+            _close_form(handle)
+            return 0
+        return _run(handle, function_addr("pcc_form_visit"), packet)
     except BaseException as error:
         print("Surface error", str(error), file=sys.stderr)
         return -7
 
 
-def present(setup):
+def present(setup, *, multiple=False, keep_alive=False):
+    if keep_alive and not multiple:
+        raise ValueError("a resident app needs a window factory")
     if sys.platform == "ios":
         library = dynamic_library_open(cstr("@executable_path/Frameworks/PCCSurface.framework/PCCSurface"))
     else:
         library = dynamic_library_open(cstr("@executable_path/../Frameworks/PCCSurface.framework/PCCSurface"))
     if ptr_is_null(library):
         raise RuntimeError("cannot open the bundled PCCSurface framework")
-    start = dynamic_library_symbol(library, cstr("pcc_surface_present"))
+    if multiple:
+        start = dynamic_library_symbol(library, cstr("pcc_surface_present_v2"))
+    else:
+        start = dynamic_library_symbol(library, cstr("pcc_surface_present"))
     if ptr_is_null(start):
         raise RuntimeError("missing pcc_surface_present")
-    handle = _new(512)
-    if handle <= 0:
-        raise RuntimeError("cannot create surface")
+    handle = _open_form(setup)
     try:
-        form = Form(handle, setup)
-        _forms[handle] = form
-        config = stack_alloc(16)
+        if multiple:
+            _setups[handle] = setup
+        config = stack_alloc(24)
         store_i64(config, 0, handle)
         store_ptr(config, 8, function_addr("pcc_form_receive"))
-        try:
-            return call_i32_ptr1(start, config)
-        finally:
-            del _forms[handle]
-            form.close()
+        store_i64(config, 16, 3 if keep_alive else (1 if multiple else 0))
+        return call_i32_ptr1(start, config)
     finally:
-        _destroy(handle)
+        _setups.pop(handle, None)
+        _close_form(handle)

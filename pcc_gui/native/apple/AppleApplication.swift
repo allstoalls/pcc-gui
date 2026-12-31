@@ -1,5 +1,17 @@
 import SwiftUI
 
+@MainActor
+final class WindowContent {
+    let view: AnyView
+    let release: () -> Void
+    init<V: View>(_ view: V, release: @escaping () -> Void = {}) {
+        self.view = AnyView(view)
+        self.release = release
+    }
+}
+
+enum QuitMode { case lastWindow, explicit }
+
 // One main-thread application owner. A closed window returns through the
 // native entry so the Python caller can release its session and surface.
 @MainActor
@@ -9,6 +21,12 @@ final class AppleApplication {
     let minimumSize: CGSize
     let save: () -> Bool
     let shutdown: () -> Void
+    var initialRelease: () -> Void = {}
+    var makeWindow: (() -> WindowContent?)?
+    var quitMode: QuitMode = .lastWindow
+    var lastWindowClosed: () -> Void = {}
+    var reopened: () -> Void = {}
+    var initialWindowVisible = true
     private(set) var finished = false
     private var preparing = false
 
@@ -88,7 +106,12 @@ import AppKit
 @MainActor
 final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     private let owner: AppleApplication
-    private var window: NSWindow?
+    private var windows: [ObjectIdentifier: (NSWindow, WindowContent)] = [:]
+    private var quitting = false
+    private var front: NSWindow? {
+        if let active = NSApp.keyWindow, windows[ObjectIdentifier(active)] != nil { return active }
+        return NSApp.orderedWindows.first { windows[ObjectIdentifier($0)] != nil }
+    }
     private let title = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "PCC"
     init(_ owner: AppleApplication) { self.owner = owner }
 
@@ -106,6 +129,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         app.addItem(withTitle: "Hide " + title, action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         app.addItem(withTitle: "Quit " + title, action: #selector(quit(_:)), keyEquivalent: "q").target = self
         let file = section("File")
+        if owner.makeWindow != nil {
+            file.addItem(withTitle: "New Window", action: #selector(newWindow(_:)), keyEquivalent: "n").target = self
+        }
         file.addItem(withTitle: "Close Window", action: #selector(closeWindow(_:)), keyEquivalent: "w").target = self
         let edit = section("Edit")
         for (name, action, key) in [("Undo", "undo:", "z"), ("Redo", "redo:", "Z"),
@@ -118,35 +144,77 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         windows.addItem(withTitle: "Zoom", action: #selector(NSWindow.performZoom(_:)), keyEquivalent: "")
         NSApp.windowsMenu = windows
         NSApp.mainMenu = menu
-        let window = NSWindow(contentViewController: NSHostingController(rootView: owner.content))
+        if owner.initialWindowVisible {
+            show(WindowContent(owner.content, release: owner.initialRelease))
+        }
+    }
+
+    private func show(_ content: WindowContent) {
+        let window = NSWindow(contentViewController: NSHostingController(rootView: content.view))
         window.title = title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(owner.initialSize)
         window.contentMinSize = owner.minimumSize
         window.center()
+        if let previous = front {
+            let topLeft = NSPoint(x: previous.frame.minX + 22, y: previous.frame.maxY - 22)
+            window.setFrameTopLeftPoint(topLeft)
+        }
         window.isReleasedWhenClosed = false
         window.delegate = self
-        self.window = window
+        windows[ObjectIdentifier(window)] = (window, content)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
 
+    @objc func newWindow(_ sender: Any?) {
+        guard !quitting, !owner.finished, let next = owner.makeWindow?() else { return }
+        show(next)
+    }
+
+    func applicationShouldHandleReopen(_ app: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        guard !quitting, !owner.finished else { return false }
+        owner.reopened()
+        if let first = front ?? windows.values.first?.0 {
+            first.deminiaturize(nil)
+            first.makeKeyAndOrderFront(nil)
+        } else { newWindow(nil) }
+        return false
+    }
+
     @objc func closeWindow(_ sender: Any?) {
-        if let sheet = window?.attachedSheet { sheet.performClose(sender); return }
-        window?.performClose(sender)
+        if let sheet = front?.attachedSheet { sheet.performClose(sender); return }
+        front?.performClose(sender)
     }
 
     @objc func quit(_ sender: Any?) {
-        guard owner.permitClose() else { return }
-        if let sheet = window?.attachedSheet { window?.endSheet(sheet, returnCode: .cancel) }
-        window?.close()
+        guard !quitting, owner.permitClose() else { return }
+        closeAll()
         stop()
     }
 
+    private func closeAll() {
+        quitting = true
+        for (window, _) in Array(windows.values) {
+            if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
+            window.close()
+        }
+    }
+
     func windowShouldClose(_ sender: NSWindow) -> Bool { owner.permitClose() }
-    func windowWillClose(_ note: Notification) { stop() }
+    func windowWillClose(_ note: Notification) {
+        guard let window = note.object as? NSWindow,
+              let (_, content) = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        window.delegate = nil
+        content.release()
+        if windows.isEmpty {
+            owner.lastWindowClosed()
+            if !quitting && owner.quitMode == .lastWindow { stop() }
+        }
+    }
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
         guard owner.permitClose() else { return .terminateCancel }
+        closeAll()
         owner.finish()
         return .terminateNow
     }

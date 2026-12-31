@@ -10,6 +10,9 @@ final class FormSurface: ObservableObject {
     private let handle: Int64
     private let dispatch: FormDispatch
     private var busy = false
+    private var closed = false
+
+    func retire() { closed = true }
 
     init(handle: Int64, dispatch: @escaping FormDispatch) {
         self.handle = handle
@@ -17,7 +20,7 @@ final class FormSurface: ObservableObject {
     }
 
     func send(_ node: Int64, _ kind: Int64, _ value: String = "") {
-        guard !busy, error == nil else { return }
+        guard !closed, !busy, error == nil else { return }
         busy = true
         defer { busy = false }
         let capacity = 1024 * 1024

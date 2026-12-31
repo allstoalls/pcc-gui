@@ -78,7 +78,10 @@ env -u LC_ALL uv run python tools/package_apple.py --xcframework --out /tmp/PCCS
 ```
 
 Use `--entry` for another form. The targets are `mac`, `simulator` and
-`device`. PCC compiles the application. Xcode builds the Swift framework.
+`device`. PCC compiles the application. Xcode builds the Swift framework,
+compiles the iOS launch storyboard and stamps the SDK version on a copy
+of the executable before signing. The packager checks the original platform
+and deployment target first. This lets UIKit use the full display.
 Only a provisioned device build can be installed on an iPhone. The C
 interface is in [PCCSurface.h](pcc_gui/native/apple/PCCSurface.h).
 The callback receives kind 0 for the first commit, 1 for activation and 2
@@ -91,6 +94,13 @@ owns the main window, edit menu and shutdown. Closing the last Mac window,
 Command-W and Command-Q return to the Python entry for cleanup. A failed save
 can veto the request. Entering the background on iOS saves state and keeps
 the session available for foreground use.
+
+Pass `multiple=True` to `present(setup)` for independent Mac windows.
+Command-N runs the factory again with a new session. Command-W addresses
+the key window. Command-Q closes all windows and cleans up each surface
+once. Set `keep_alive=True` to keep the application resident after the last
+window closes. The Dock icon reopens a fresh window. The v2 entry accepts
+these flags separately from the original single-window ABI.
 
 ## Document window host
 

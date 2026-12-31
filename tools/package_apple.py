@@ -19,6 +19,7 @@ TARGETS = {
     "device": ("iphoneos", "arm64-apple-ios17.0", "IOS", "iPhoneOS"),
     "mac": ("macosx", "arm64-apple-macos14.0", "MACOS", "MacOSX"),
 }
+BUILD_PLATFORMS = {"mac": 1, "device": 2, "simulator": 7}
 
 
 def run(*command, **options):
@@ -35,7 +36,7 @@ def metadata(name, executable, identifier, target, kind):
     else:
         values.update(MinimumOSVersion="17.0", UIDeviceFamily=[1, 2])
         if kind == "APPL":
-            values.update(UILaunchScreen={}, UIApplicationSupportsIndirectInputEvents=True,
+            values.update(UILaunchStoryboardName="LaunchScreen", UIApplicationSupportsIndirectInputEvents=True,
                           UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
                           UIRequiredDeviceCapabilities=["arm64"])
     return values
@@ -56,6 +57,21 @@ def check_engine(path, target, callback):
     symbols = subprocess.check_output(["xcrun", "nm", "-gU", path], text=True, timeout=30)
     if not re.search(r"\b_" + re.escape(callback) + "$", symbols, re.M):
         raise ValueError("missing PCC callback " + callback)
+    return minimum[1]
+
+
+def stamp_host_sdk(source, binary, target, callback):
+    """Give the app the SDK of its Swift host before signing.
+
+    Freestanding PCC binaries intentionally have no SDK. UIKit interprets
+    that as a legacy app and letterboxes the content. Never retarget an
+    engine or mutate a caller's executable.
+    """
+    minimum = check_engine(source, target, callback)
+    sdk = subprocess.check_output(
+        ["xcrun", "--sdk", TARGETS[target][0], "--show-sdk-version"], text=True, timeout=20).strip()
+    run("xcrun", "vtool", "-set-build-version", str(BUILD_PLATFORMS[target]), minimum, sdk,
+        "-replace", "-output", binary, source)
 
 
 def build_host(parent, target, host, module, *, headers=False):
@@ -129,15 +145,18 @@ def package(args, *, host, module, callback, entry):
         root = app / "Contents" if mac else app
         binary = root / "MacOS" / module if mac else root / module
         binary.parent.mkdir(parents=True)
-        if args.engine:
-            check_engine(args.engine, args.target, callback)
-            shutil.copyfile(args.engine, binary)
-        else:
-            build_engine(binary, args.target, entry)
-            check_engine(binary, args.target, callback)
+        source = args.engine or work / "engine"
+        if not args.engine:
+            build_engine(source, args.target, entry)
+        stamp_host_sdk(source, binary, args.target, callback)
         binary.chmod(0o755)
         (root / "Info.plist").write_bytes(plistlib.dumps(metadata(
             destination.stem, module, args.identifier, args.target, "APPL")))
+        if not mac:
+            run("xcrun", "--sdk", TARGETS[args.target][0], "ibtool",
+                "--minimum-deployment-target", "17.0", "--target-device", "iphone",
+                "--target-device", "ipad", "--compile", root / "LaunchScreen.storyboardc",
+                HOST / "LaunchScreen.storyboard")
         if args.program:
             resources = root / "Resources" if mac else root
             resources.mkdir(exist_ok=True)

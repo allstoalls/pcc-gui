@@ -32,4 +32,4 @@ def setup(session):
 
 
 if __name__ == "__main__":
-    present(setup)
+    present(setup, multiple=True)

@@ -15,10 +15,17 @@ struct pcc_form_config {
     int64_t surface;
     int32_t (*dispatch)(struct pcc_form_event *);
 };
+struct pcc_form_config_v2 {
+    struct pcc_form_config initial;
+    int64_t flags;  /* 1 multiple windows, 2 stay open after last close */
+};
 #ifdef __cplusplus
 extern "C" {
 #endif
 int32_t pcc_surface_present(const struct pcc_form_config *);
+/* In multi-window mode kinds 3 and 4 create and release a surface.
+ * A successful create returns its new handle in the surface field. */
+int32_t pcc_surface_present_v2(const struct pcc_form_config_v2 *);
 #ifdef __cplusplus
 }
 #endif
