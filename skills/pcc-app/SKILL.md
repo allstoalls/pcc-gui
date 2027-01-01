@@ -9,6 +9,18 @@ Start with the interaction the user needs. Describe one input, its visible
 result and what should survive switching windows, closing and reopening.
 Keep existing project structure and platform choices.
 
+## PCC-owned macOS applications
+
+For a Mac application that must run entirely in PCC, start with
+`examples/native_controls/editor.py` and `pcc_gui/pcc_gui_appkit.py`.
+Use `Window` on the main thread. Dispatch actions after the native event
+returns and release the window in `finally`. Give editable documents
+distinct editors and use both light and dark colors for the text, caret
+and background. Prefer a native icon with a grouped title for commands.
+Keep workspace state and application logic in PCC. Verify a real click,
+keyboard input, undo, stop and close. Inspect the signed app for unexpected
+frameworks and linked runtimes. Apple scene packaging uses a separate host.
+
 ## Locate the project
 
 Resolve this directory from the installed SKILL.md. The checkout of

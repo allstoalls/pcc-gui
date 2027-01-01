@@ -6,6 +6,15 @@ tree, a Tailwind-like bounded style grammar, layout, theme animation,
 CoreGraphics/Metal drawing and an AppKit window bridge, with no libpython at run
 time.
 
+PCC can own the entire macOS application loop. The
+[AppKit example](examples/native_controls/editor.py) uses
+[pcc_gui_appkit](pcc_gui/pcc_gui_appkit.py) to create an editable native
+window and dispatch actions directly in Python through PCC's ctypes.
+Set `PCC_PACKAGE_SITE` to the checkout's `pcc_gui` directory and compile the
+example with PCC. Run the resulting binary with `--check` to exercise
+one live action and close the window. This route needs no Swift host.
+Run it on the main thread and close the window in a `finally` block.
+
 The Python package exposes the kernel to PCC applications. For native
 Apple scenes, PCC compiles the Python program and Xcode builds the Swift
 host. See the [application example](#python-application-scenes).
