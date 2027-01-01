@@ -26,6 +26,14 @@ int32_t pcc_surface_present(const struct pcc_form_config *);
 /* In multi-window mode kinds 3 and 4 create and release a surface.
  * A successful create returns its new handle in the surface field. */
 int32_t pcc_surface_present_v2(const struct pcc_form_config_v2 *);
+/* V3 keeps the v2 layout. Kinds 5 (UTF-8 command id), 7/8 (request
+ * completion/cancellation with token in node), 10 (worker delivery)
+ * and 11 (text drop) produce mount batches. Kind 6 copies the current
+ * UTF-8 scene JSON into batch without advancing revision. Kind 9 asks
+ * permission to close (0 permits, 1 vetoes). Kinds 12/13 notify the
+ * original application of last close and reopen. Collection roles
+ * 8..11 use kind 1 with the selected item's UTF-8 id. */
+int32_t pcc_surface_present_v3(const struct pcc_form_config_v2 *);
 #ifdef __cplusplus
 }
 #endif

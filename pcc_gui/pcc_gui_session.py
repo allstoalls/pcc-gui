@@ -79,6 +79,7 @@ class Effect:
 
 class AppSession:
     def __init__(self, surface):
+        self.window = None
         self.surface = surface
         self.current = None
         self.effects = []
@@ -138,9 +139,16 @@ class AppSession:
     def close(self):
         if self.closed:
             return
+        error = None
+        if self.window is not None:
+            window = self.window
+            self.window = None
+            try:
+                window.retire()
+            except BaseException as exc:
+                error = exc
         self.closed = True
         self.pending.clear()
-        error = None
         while self.effects:
             try:
                 self.effects[-1].dispose()

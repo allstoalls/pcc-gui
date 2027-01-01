@@ -102,6 +102,50 @@ once. Set `keep_alive=True` to keep the application resident after the last
 window closes. The Dock icon reopens a fresh window. The v2 entry accepts
 these flags separately from the original single-window ABI.
 
+### Python application scenes
+
+[Reading Room](examples/kernel_surfaces/reading_room.py) uses the
+[application API](pcc_gui/pcc_gui_application.py) and the bundled Apple
+host. Use `tools/package_apple.py --entry examples/kernel_surfaces/reading_room.py`
+with the target, output and matching runtime above. A minimal app is:
+
+```python
+from pcc_gui_application import Application, Command, Scene
+from pcc_gui_apple import present
+from pcc_gui_form import field, heading
+
+def setup(window):
+    title = window.session.signal("Book notes")
+    def edit(text):
+        title.value = text
+    return lambda: [heading("title", title.value), field("draft", title.value, edit, "Title")]
+
+app = Application(Scene(setup, "Notes", identifier="notes"), multiple=True)
+app.command(Command("focus", "Edit title", lambda w: w.focus("draft"), "cmd+f", toolbar=True))
+app.run(present)
+```
+
+Each window owns one session. A local command shadows the application
+binding with the same id or shortcut. Both the host and the Python handler
+check whether a command is enabled. Set `context=True` to include a command
+in the contextual menu. On macOS the scene identifier opts into window
+frame restoration. A window's `on_save` can veto a Mac close. On iOS
+backgrounding triggers a save without closing the session.
+
+Use `collection` with stable ids and a list, tree, table or leading sidebar.
+Provide a field label for assistive technology. A scene accepts a system,
+light or dark theme and a base font size. File selection and text drops
+accept UTF-8 text up to 1 MiB. A cancelled request delivers `None`.
+The serialized scene and each mount batch must also fit within 1 MiB.
+
+`window.spawn(work, done, failed)` gives a worker a cancellation event.
+Capture the input before submitting it. Only the completion callbacks may
+change the UI. Close signals cancellation and discards late results. A
+worker must cooperate to stop. Use `window.after(milliseconds, callback)`
+for a one-shot main-thread delivery and `window.cancel(token)` to discard it.
+The application entry uses the v3 host ABI. Existing v1 and v2 forms keep
+their original packets.
+
 ### Android form consumer
 
 [PccFormView](pcc_gui/native/android/PccFormView.java) renders the adaptive

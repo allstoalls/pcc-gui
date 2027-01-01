@@ -1282,7 +1282,7 @@ def pcc_kit_key_handler(node_id: int, on: int) -> None:
 @c_abi_typed_export("pcc_kit_control_role", "i32", ("i64", "i64"))
 def pcc_kit_control_role(node_id: int, role: int) -> int:
     """Set the native presentation role of a text leaf, preserving event bits."""
-    if _valid(node_id) == 0 or _n4(node_id, 88) != 2 or role < 0 or role > 7:
+    if _valid(node_id) == 0 or _n4(node_id, 88) != 2 or role < 0 or role > 11:
         return -1
     flags = _n8(node_id, 200)
     _s8(node_id, 200, (flags & -65281) | (role << 8))

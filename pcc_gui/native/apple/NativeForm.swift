@@ -11,12 +11,23 @@ final class FormSurface: ObservableObject {
     private let dispatch: FormDispatch
     private var busy = false
     private var closed = false
+    private let application: Bool
+    private(set) var scene: FormScene?
+    var changedScene: (FormScene) -> Void = { _ in }
 
-    func retire() { closed = true }
+    func retire() { closed = true; changedScene = { _ in } }
 
-    init(handle: Int64, dispatch: @escaping FormDispatch) {
+    init(handle: Int64, dispatch: @escaping FormDispatch, application: Bool = false) {
         self.handle = handle
         self.dispatch = dispatch
+        self.application = application
+    }
+
+    func permitClose() -> Bool {
+        if !application || closed || error != nil { return true }
+        guard !busy else { return false }
+        var fields: [Int64] = [handle, tree.revision, -1, 9, 0, 0, 0, 0]
+        return fields.withUnsafeMutableBytes { dispatch($0.baseAddress!) } == 0
     }
 
     func send(_ node: Int64, _ kind: Int64, _ value: String = "") {
@@ -36,6 +47,7 @@ final class FormSurface: ObservableObject {
             return dispatch(packet)
         }
         let size = packet.load(fromByteOffset: 56, as: Int64.self)
+        if status == -5 && [5, 7, 8, 11].contains(kind) { return }
         guard status == 0, size >= 48, size <= capacity else {
             error = "Surface event failed (\(status))."
             return
@@ -45,24 +57,64 @@ final class FormSurface: ObservableObject {
             try next.apply(Data(bytes: packet.advanced(by: 64), count: Int(size)))
             guard next.surface == handle else { throw MountError.revision }
             changed = Int(packet.load(fromByteOffset: 96, as: Int64.self))
+            if application {
+                for (index, number) in [handle, next.revision, -1, 6, 0, 0, Int64(capacity), 0].enumerated() {
+                    packet.storeBytes(of: number, toByteOffset: index * 8, as: Int64.self)
+                }
+                let result = dispatch(packet)
+                let length = packet.load(fromByteOffset: 56, as: Int64.self)
+                guard result == 0, length > 0, length <= capacity else { throw MountError.malformed }
+                let data = Data(bytes: packet.advanced(by: 64), count: Int(length))
+                let description = try JSONDecoder().decode(FormScene.self, from: data)
+                try description.validate(next)
+                scene = description
+                changedScene(description)
+            }
             tree = next
-        } catch { self.error = "Invalid surface update." }
+        } catch {
+            NSLog("Surface update failed: %@", String(describing: error))
+            self.error = "Invalid surface update."
+        }
     }
 }
 
 struct NativeForm: View {
     @ObservedObject var surface: FormSurface
+    @State private var focus: Int64?
+    @State private var compactColumn = NavigationSplitViewColumn.detail
+
+    private var visible: [MountRow] {
+        surface.tree.ordered.filter { $0.kind == 2 && $0.flags & 1 == 1 }
+    }
+
+    @ViewBuilder private func action(_ command: AppAction) -> some View {
+        let button = Button(command.title) { surface.send(-1, 5, command.id) }.disabled(!command.enabled)
+        #if os(iOS)
+        let parts = command.shortcut.split(separator: "+")
+        if let key = parts.last?.first {
+            let modifiers = EventModifiers(rawValue: (parts.contains("cmd") ? EventModifiers.command.rawValue : 0)
+                | (parts.contains("ctrl") ? EventModifiers.control.rawValue : 0)
+                | (parts.contains("shift") ? EventModifiers.shift.rawValue : 0)
+                | (parts.contains("alt") ? EventModifiers.option.rawValue : 0))
+            button.keyboardShortcut(KeyEquivalent(key), modifiers: modifiers)
+        } else { button }
+        #else
+        button
+        #endif
+    }
 
     @ViewBuilder private func control(_ row: MountRow) -> some View {
-        switch (row.events >> 8) & 255 {
+        let info = surface.scene?.rows[String(row.id)]
+        switch row.role {
         case 1:
             Text(row.text).font(.system(.largeTitle, design: .rounded).bold()).accessibilityAddTraits(.isHeader)
         case 3:
-            TextField("", text: Binding(get: { surface.tree.rows[row.id]?.text ?? "" },
-                                       set: { surface.send(row.id, 2, $0) }))
-                .textFieldStyle(.plain).font(.body).padding(14)
+            FormEditor(id: row.id, text: row.text, label: info?.label ?? "Text input",
+                       focus: $focus, changed: { surface.send(row.id, 2, $0) })
+                .frame(minHeight: 24).padding(12)
                 .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
-                .accessibilityLabel("Text input")
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(
+                    focus == row.id ? Color.accentColor : Color.clear, lineWidth: 2))
         case 4:
             Button(row.text) { surface.send(row.id, 1) }
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -79,16 +131,23 @@ struct NativeForm: View {
                 .accessibilityLabel("Progress").accessibilityValue(row.text + "%")
         case 7:
             Text(row.text).font(.caption.weight(.bold)).tracking(2).foregroundStyle(.tint)
+        case 8...11:
+            if let info {
+                FormCollection(row: row, info: info) {
+                    surface.send(row.id, 1, $0)
+                    if row.role == 11 { compactColumn = .detail }
+                }
+            }
         default:
-            Text(row.text).font(.body.weight(.medium))
+            Text(row.text).fontWeight(.medium).draggable(row.text)
         }
     }
 
-    var body: some View {
+    private var detail: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let error = surface.error { Text(error).foregroundStyle(.red) }
-                ForEach(surface.tree.ordered.filter { $0.kind == 2 && $0.flags & 1 == 1 }) { row in
+                ForEach(visible.filter { $0.role != 11 }) { row in
                     control(row).accessibilityIdentifier("node-\(row.id)")
                 }
             }.accessibilityElement(children: .contain)
@@ -97,5 +156,35 @@ struct NativeForm: View {
                 .shadow(color: .black.opacity(0.065), radius: 18, y: 8)
                 .padding(20).frame(maxWidth: .infinity)
         }.background(Color.indigo.opacity(0.055)).tint(.indigo)
+    }
+
+    var body: some View {
+        let actions = surface.scene?.commands ?? []
+        let theme = surface.scene?.theme
+        VStack(spacing: 0) {
+            if !actions.isEmpty {
+                HStack {
+                    ForEach(actions.filter(\.toolbar)) { command in action(command) }
+                    Spacer()
+                    Menu {
+                        ForEach(actions) { command in action(command) }
+                    } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Actions") }
+                    .fixedSize()
+                }.padding(.horizontal, 18).padding(.vertical, 10).background(.bar)
+                Divider()
+            }
+            if let sidebar = visible.first, sidebar.role == 11 {
+                NavigationSplitView(preferredCompactColumn: $compactColumn) {
+                    ScrollView { control(sidebar).padding() }
+                        .navigationSplitViewColumnWidth(min: 170, ideal: 230)
+                } detail: { detail }
+            } else { detail }
+        }
+        .contextMenu {
+            ForEach(actions.filter(\.context)) { command in action(command) }
+        }
+        .font(.custom("Helvetica Neue", size: CGFloat(surface.scene?.fontSize ?? 16), relativeTo: .body))
+        .preferredColorScheme(theme == "dark" ? .dark : (theme == "light" ? .light : nil))
+        .modifier(FormServices(surface: surface, focus: $focus))
     }
 }

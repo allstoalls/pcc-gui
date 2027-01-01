@@ -1,13 +1,14 @@
 """Apple form host. Engine and view callbacks run on the same UI thread."""
 
+import json
 import sys
 
 import pcc_gui_kit
 from pcc_gui_form import Form
 from pcc.extern import c_abi_typed_export, c_int32, c_int64, c_obj, c_ptr, c_rawptr, c_void, extern
 from pcc.unsafe import (
-    call_i32_ptr1, cstr, dynamic_library_open, dynamic_library_symbol, function_addr,
-    load_i64, load_ptr, ptr_add, ptr_is_null, stack_alloc, store_i64, store_ptr,
+    cstr, dynamic_library_open, dynamic_library_symbol, function_addr,
+    load_i64, load_ptr, memcpy, ptr_add, ptr_is_null, ptr_to_int, stack_alloc, store_i64, store_ptr,
 )
 
 _new = extern("pcc_kit_surface_create", (c_int64,), c_int64)
@@ -24,8 +25,14 @@ _commit = extern("pcc_kit_surface_commit", (c_int64, c_ptr, c_int64), c_int64)
 _text = extern("py_str_new", (c_rawptr, c_int64), c_obj)
 _utf8 = extern("py_str_utf8", (c_obj,), c_rawptr)
 _length = extern("py_str_byte_len", (c_obj,), c_int64)
+_host_call = extern("pcc_library_call", (
+    c_int64, c_int64, c_int64, c_int64, c_int64, c_int64, c_int64, c_int64, c_int64,
+), c_int64)
+_interrupt = extern("pcc_thread_blocking_interrupt", (), c_rawptr)
+_park = extern("pcc_thread_blocking_enter", (c_ptr,), c_int64)
 _forms = {}
 _setups = {}
+_applications = {}
 
 
 def _open_form(setup):
@@ -66,7 +73,7 @@ class _Adapter:
             raise RuntimeError("cannot copy control text")
         if _role(row.node, row.role) != 0:
             raise RuntimeError("invalid role")
-        _click(row.node, 1 if row.role in (4, 5) else 0)
+        _click(row.node, 1 if row.role in (4, 5) or row.role >= 8 else 0)
         _type(row.node, 1 if row.role == 3 else 0)
 
     def order(self, root, nodes):
@@ -89,8 +96,21 @@ def visit(packet: c_ptr) -> int:
     node = load_i64(packet, 16)
     kind = load_i64(packet, 24)
     length = load_i64(packet, 40)
-    if length < 0 or length > 1048576:
+    if length < 0 or length > 1048576 or (length and ptr_is_null(load_ptr(packet, 32))):
         return -4
+    if kind == 6 or kind == 9:
+        window = form.session.window
+        if window is None or form.revision != revision:
+            return -5
+        if kind == 9:
+            return 0 if window.permit_close() else 1
+        text = json.dumps(window.describe(form.controls), ensure_ascii=False)
+        size = _length(text)
+        if size > load_i64(packet, 48):
+            return -6
+        memcpy(ptr_add(packet, 64), _utf8(text), size)
+        store_i64(packet, 56, size)
+        return 0
     value = ""
     if length:
         value = _text(load_ptr(packet, 32), length)
@@ -107,9 +127,20 @@ def visit(packet: c_ptr) -> int:
 
 @c_abi_typed_export("pcc_form_receive", "i32", ("ptr",))
 def receive(packet: c_ptr) -> int:
+    # The native event loop parks this thread. Rejoin managed execution for
+    # the complete callback, including allocations made during teardown.
+    frame = _interrupt()
     try:
         handle = load_i64(packet, 0)
         kind = load_i64(packet, 24)
+        if kind == 12 or kind == 13:
+            if handle not in _applications:
+                return -8
+            application = _applications[handle]
+            callback = application.on_last_window_closed if kind == 12 else application.on_reopen
+            if callback is not None:
+                callback()
+            return 0
         if kind == 3:
             if handle not in _setups:
                 return -8
@@ -120,13 +151,18 @@ def receive(packet: c_ptr) -> int:
                 return -8
             _close_form(handle)
             return 0
+        if handle not in _forms:
+            return -8
         return _run(handle, function_addr("pcc_form_visit"), packet)
     except BaseException as error:
         print("Surface error", str(error), file=sys.stderr)
         return -7
+    finally:
+        if not ptr_is_null(frame):
+            _park(frame)
 
 
-def present(setup, *, multiple=False, keep_alive=False):
+def present(setup, *, multiple=False, keep_alive=False, application=None):
     if keep_alive and not multiple:
         raise ValueError("a resident app needs a window factory")
     if sys.platform == "ios":
@@ -135,7 +171,9 @@ def present(setup, *, multiple=False, keep_alive=False):
         library = dynamic_library_open(cstr("@executable_path/../Frameworks/PCCSurface.framework/PCCSurface"))
     if ptr_is_null(library):
         raise RuntimeError("cannot open the bundled PCCSurface framework")
-    if multiple:
+    if application is not None:
+        start = dynamic_library_symbol(library, cstr("pcc_surface_present_v3"))
+    elif multiple:
         start = dynamic_library_symbol(library, cstr("pcc_surface_present_v2"))
     else:
         start = dynamic_library_symbol(library, cstr("pcc_surface_present"))
@@ -143,13 +181,16 @@ def present(setup, *, multiple=False, keep_alive=False):
         raise RuntimeError("missing pcc_surface_present")
     handle = _open_form(setup)
     try:
+        if application is not None:
+            _applications[handle] = application
         if multiple:
             _setups[handle] = setup
         config = stack_alloc(24)
         store_i64(config, 0, handle)
         store_ptr(config, 8, function_addr("pcc_form_receive"))
         store_i64(config, 16, 3 if keep_alive else (1 if multiple else 0))
-        return call_i32_ptr1(start, config)
+        return _host_call(ptr_to_int(start), ptr_to_int(config), 0, 0, 0, 0, 0, 0, 0)
     finally:
+        _applications.pop(handle, None)
         _setups.pop(handle, None)
         _close_form(handle)

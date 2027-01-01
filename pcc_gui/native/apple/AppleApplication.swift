@@ -1,9 +1,20 @@
 import SwiftUI
 
+struct AppAction: Codable, Identifiable, Equatable {
+    let id, title, menu, shortcut: String
+    let toolbar, context, enabled: Bool
+}
+
 @MainActor
 final class WindowContent {
     let view: AnyView
     let release: () -> Void
+    var title = ""
+    var restorationID = ""
+    var commands: [AppAction] = []
+    var invoke: (String) -> Void = { _ in }
+    var permitClose: () -> Bool = { true }
+    var changed: () -> Void = {}
     init<V: View>(_ view: V, release: @escaping () -> Void = {}) {
         self.view = AnyView(view)
         self.release = release
@@ -22,6 +33,7 @@ final class AppleApplication {
     let save: () -> Bool
     let shutdown: () -> Void
     var initialRelease: () -> Void = {}
+    var firstWindow: WindowContent?
     var makeWindow: (() -> WindowContent?)?
     var quitMode: QuitMode = .lastWindow
     var lastWindowClosed: () -> Void = {}
@@ -94,9 +106,14 @@ final class AppleDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
-    func applicationDidEnterBackground(_ app: UIApplication) { _ = owner?.save() }
+    func applicationDidEnterBackground(_ app: UIApplication) {
+        _ = owner?.save()
+        _ = owner?.firstWindow?.permitClose()
+    }
     func applicationWillTerminate(_ app: UIApplication) {
         _ = owner?.save()
+        _ = owner?.firstWindow?.permitClose()
+        owner?.firstWindow?.release()
         owner?.finish()
     }
 }
@@ -104,10 +121,12 @@ final class AppleDelegate: UIResponder, UIApplicationDelegate {
 import AppKit
 
 @MainActor
-final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
+final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let owner: AppleApplication
     private var windows: [ObjectIdentifier: (NSWindow, WindowContent)] = [:]
     private var quitting = false
+    private var generated = [NSMenuItem]()
+    private var displayed = [AppAction]()
     private var front: NSWindow? {
         if let active = NSApp.keyWindow, windows[ObjectIdentifier(active)] != nil { return active }
         return NSApp.orderedWindows.first { windows[ObjectIdentifier($0)] != nil }
@@ -145,13 +164,14 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         NSApp.windowsMenu = windows
         NSApp.mainMenu = menu
         if owner.initialWindowVisible {
-            show(WindowContent(owner.content, release: owner.initialRelease))
+            show(owner.firstWindow ?? WindowContent(owner.content, release: owner.initialRelease))
+            owner.firstWindow = nil
         }
     }
 
     private func show(_ content: WindowContent) {
         let window = NSWindow(contentViewController: NSHostingController(rootView: content.view))
-        window.title = title
+        window.title = content.title.isEmpty ? title : content.title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(owner.initialSize)
         window.contentMinSize = owner.minimumSize
@@ -160,11 +180,76 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
             let topLeft = NSPoint(x: previous.frame.minX + 22, y: previous.frame.maxY - 22)
             window.setFrameTopLeftPoint(topLeft)
         }
+        if !content.restorationID.isEmpty {
+            var slot = 0
+            while !window.setFrameAutosaveName(content.restorationID + "." + String(slot)) {
+                slot += 1
+                if slot >= 512 { break }
+            }
+            if slot < 512 { _ = window.setFrameUsingName(content.restorationID + "." + String(slot)) }
+        }
         window.isReleasedWhenClosed = false
         window.delegate = self
         windows[ObjectIdentifier(window)] = (window, content)
+        content.changed = { [weak self, weak window, weak content] in
+            guard let self, let window, let content else { return }
+            window.title = content.title.isEmpty ? self.title : content.title
+            if window.isKeyWindow { self.updateMenu(content.commands) }
+        }
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+    }
+
+    private var active: WindowContent? {
+        guard let window = NSApp.keyWindow, window.attachedSheet == nil else { return nil }
+        return windows[ObjectIdentifier(window)]?.1
+    }
+
+    func windowDidBecomeKey(_ notification: Notification) {
+        updateMenu(active?.commands ?? [])
+    }
+
+    private func updateMenu(_ commands: [AppAction]) {
+        guard displayed != commands, let main = NSApp.mainMenu else { return }
+        for item in generated.reversed() { item.menu?.removeItem(item) }
+        generated.removeAll()
+        displayed = commands
+        for command in commands {
+            let group: NSMenu
+            if let existing = main.item(withTitle: command.menu)?.submenu {
+                group = existing
+            } else {
+                let root = NSMenuItem(title: command.menu, action: nil, keyEquivalent: "")
+                group = NSMenu(title: command.menu)
+                main.addItem(root)
+                root.submenu = group
+                generated.append(root)
+            }
+            let keys = command.shortcut.split(separator: "+")
+            let item = NSMenuItem(title: command.title, action: #selector(invokeCommand(_:)),
+                                  keyEquivalent: keys.last.map(String.init) ?? "")
+            var mask: NSEvent.ModifierFlags = []
+            if keys.contains("cmd") { mask.insert(.command) }
+            if keys.contains("ctrl") { mask.insert(.control) }
+            if keys.contains("shift") { mask.insert(.shift) }
+            if keys.contains("alt") { mask.insert(.option) }
+            item.keyEquivalentModifierMask = mask
+            item.representedObject = command.id
+            item.target = self
+            group.addItem(item)
+            generated.append(item)
+        }
+    }
+
+    func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        guard item.action == #selector(invokeCommand(_:)) else { return true }
+        guard let id = item.representedObject as? String else { return false }
+        return active?.commands.contains { $0.id == id && $0.enabled } == true
+    }
+
+    @objc private func invokeCommand(_ item: NSMenuItem) {
+        guard let id = item.representedObject as? String, validateMenuItem(item) else { return }
+        active?.invoke(id)
     }
 
     @objc func newWindow(_ sender: Any?) {
@@ -188,7 +273,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
     }
 
     @objc func quit(_ sender: Any?) {
-        guard !quitting, owner.permitClose() else { return }
+        guard !quitting, canQuit() else { return }
         closeAll()
         stop()
     }
@@ -201,19 +286,27 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate {
         }
     }
 
-    func windowShouldClose(_ sender: NSWindow) -> Bool { owner.permitClose() }
+    private func canQuit() -> Bool {
+        owner.permitClose() && windows.values.allSatisfy { $0.1.permitClose() }
+    }
+
+    func windowShouldClose(_ sender: NSWindow) -> Bool {
+        owner.permitClose() && (windows[ObjectIdentifier(sender)]?.1.permitClose() ?? true)
+    }
     func windowWillClose(_ note: Notification) {
         guard let window = note.object as? NSWindow,
               let (_, content) = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
         window.delegate = nil
+        content.changed = {}
         content.release()
         if windows.isEmpty {
+            updateMenu([])
             owner.lastWindowClosed()
             if !quitting && owner.quitMode == .lastWindow { stop() }
         }
     }
     func applicationShouldTerminate(_ app: NSApplication) -> NSApplication.TerminateReply {
-        guard owner.permitClose() else { return .terminateCancel }
+        guard canQuit() else { return .terminateCancel }
         closeAll()
         owner.finish()
         return .terminateNow
