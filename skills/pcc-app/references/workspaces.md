@@ -32,6 +32,29 @@ Keep one native editor and undo manager per open document. Do not overwrite
 marked text on an echoed update. Preserve the editor when a page moves. Save
 all dirty documents on close and block replacement on a file conflict.
 
+## Project folders
+
+Give New, Open File, Open Folder and Import Copy distinct commands. Opening
+an original keeps its path for saving. A copy gets a new identity. Explain
+both destinations in the picker or menu. For a project, return the root
+listing first. Read each child directory on expansion away from the UI
+thread. Associate results with the current root and request. Discard a
+late listing after a project switch.
+
+For definition navigation, use the active buffer and resolve relevant
+imports before requesting a project-wide index. Reveal only the path to
+the destination and preserve the previous location for Back. Include a
+large directory, an empty project and an unsaved import in the checks.
+
+## Script execution
+
+Record which executable and runtime actually ran the script. A native
+compiled import and a module loaded from a console can exercise different
+paths. Check the selected package version and origin in each. Reduce a
+crash to ordinary Python and add the reproducer to the owning runtime
+before rerunning the application. Keep preview transport checks separate
+from tests that execute the actual library. Never silently switch engines.
+
 ## System launches
 
 Set `window.on_open_url` during setup. The handler receives one absolute

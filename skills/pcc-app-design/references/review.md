@@ -8,6 +8,8 @@ representative content and the intended input methods.
 | Docking | Reorder in both directions. Cancel a drag. Move an edited tab to a split, resize, detach on Mac and dock it again. Preserve selection, scroll and undo in each editor. Verify undo against saved content. |
 | Layout | Reopen after removing one file. Keep the remaining ids unique. A compact view must retain the saved split. Check divider keyboard adjustments and console placement. |
 | Opening | Open a local document at cold launch and with a window already active. Reject a malformed link. Never run external code on open. |
+| Project | Open a folder with deep children. Verify the root appears before expansion. Change projects during a directory read. Keep the toolbar and empty state aligned. Edit an imported copy and verify the original is unchanged. |
+| Command scope | Toggle the sidebar from View. Inspect generated output in the active editor, switch tabs, then return to the original source and selection. Check the other editor throughout. |
 | Tabs | Edit two drafts, switch by keyboard and return. Skip disabled tabs. Close a background tab, veto the current close, close the last page and create a new one. Verify selection and overflow on a phone. |
 | First launch | The primary action and menu commands work before the first edit. Check an empty project and one with saved content. |
 | Compact phone | Test narrow portrait, long translated labels, larger text and the keyboard. The main action and back navigation remain reachable. |

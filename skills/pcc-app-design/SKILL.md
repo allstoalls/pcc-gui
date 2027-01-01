@@ -42,6 +42,12 @@ Keep document-specific panels attached to their window. Reuse a global
 window for shared tools. Mark valid file targets on hover and provide a
 keyboard alternative. Match disabled actions across commands and controls.
 
+Use the application View menu for window and pane visibility. Place
+source, preview and generated output controls in the editor they affect.
+Switching a document view should leave the rest of the window in place.
+When a navigator's add button offers several ways to start, show a menu
+with clear labels for creation, opening an original and importing a copy.
+
 Prefer native controls, semantic colors, readable type and platform focus
 indicators. Use the user's supplied assets where appropriate. Give icon
 actions accessible names. Where the current PCC primitive is insufficient,
