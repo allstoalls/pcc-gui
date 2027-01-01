@@ -16,7 +16,7 @@ class Tab:
 class TabGroup:
     """Publish order and selection together. Store document data by key in the app."""
 
-    def __init__(self, session, items=(), *, selected=None, can_close=None, on_close=None):
+    def __init__(self, session, items=(), *, selected=None, can_close=None, on_close=None, on_detach=None):
         entries = list(items)
         keys = set()
         first = None
@@ -30,12 +30,27 @@ class TabGroup:
             selected = first
         elif not any(tab.key == selected and tab.enabled for tab in entries):
             raise ValueError("selection must identify an enabled tab")
-        if any(fn is not None and not callable(fn) for fn in (can_close, on_close)):
-            raise TypeError("tab close handlers must be callable")
+        if any(fn is not None and not callable(fn) for fn in (can_close, on_close, on_detach)):
+            raise TypeError("tab handlers must be callable")
         self.session = session
         self._state = session.signal((entries, selected))
         self.can_close = can_close
         self.on_close = on_close
+        self.on_detach = on_detach
+
+    def move(self, key, target):
+        """Move to the target's index without changing the selected document."""
+        items, selected = self._state.value
+        keys = [tab.key for tab in items]
+        if key == target or key not in keys or target not in keys:
+            return False
+        start, end = keys.index(key), keys.index(target)
+        if not items[start].enabled or not items[end].enabled:
+            return False
+        updated = list(items)
+        updated.insert(end, updated.pop(start))
+        self._state.value = (updated, selected)
+        return True
 
     @property
     def items(self):

@@ -138,12 +138,25 @@ def receive(packet: c_ptr) -> int:
                 return -8
             veto = _applications[handle].on_quit_request
             return 1 if veto is not None and veto() is False else 0
-        if kind == 14 or kind == 19:
+        if kind in (14, 19, 25):
             size = load_i64(packet, 40)
             if handle not in _applications or size < 1 or size > 1048576 or ptr_is_null(load_ptr(packet, 32)):
                 return -8
             app = _applications[handle]
             key = _text(load_ptr(packet, 32), size)
+            if kind == 25:
+                if size > 262144:
+                    return -8
+                try:
+                    handoff = json.loads(key)
+                except (ValueError, RecursionError):
+                    return -8
+                if (not isinstance(handoff, list) or len(handoff) != 2
+                        or not all(isinstance(item, str) for item in handoff) or handoff[0] not in app.scenes):
+                    return -8
+                store_i64(packet, 0, _open_form(
+                    lambda session: app.mount_document(session, handoff[0], handoff[1])))
+                return 0
             if key not in app.scenes:
                 return -8
             if kind == 19:

@@ -40,3 +40,24 @@ def test_stamping_checks_target_before_writing_and_keeps_minimum_version():
         else:
             raise AssertionError("simulator engine accepted for device")
         command.assert_not_called()
+
+
+def test_url_and_document_registration_are_opt_in_and_app_only():
+    import pytest
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        from package_apple import metadata
+    finally:
+        sys.path.pop(0)
+    for target in ("mac", "simulator"):
+        args = ("Reader", "PCCSurface", "org.example.reader", target)
+        assert "CFBundleURLTypes" not in metadata(*args, "APPL")
+        declared = dict(schemes=["myreader"], document_types=["public.python-script"])
+        info = metadata(*args, "APPL", **declared)
+        assert info["CFBundleURLTypes"][0]["CFBundleURLSchemes"] == ["myreader"]
+        assert info["CFBundleDocumentTypes"][0]["LSHandlerRank"] == "Alternate"
+        assert "CFBundleURLTypes" not in metadata(*args, "FMWK", **declared)
+        with pytest.raises(ValueError):
+            metadata(*args, "APPL", schemes=["file"])
+        with pytest.raises(ValueError):
+            metadata(*args, "APPL", document_types=["*.py"])

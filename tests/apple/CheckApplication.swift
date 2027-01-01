@@ -7,6 +7,7 @@ import AppKit
 @MainActor
 struct CheckApplication {
     static func main() {
+        checkDocking()
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
         let choices = [
@@ -52,9 +53,17 @@ struct CheckApplication {
         }
         owner.firstWindow = make("Import")
         owner.firstWindow?.surface = 10
+        var opened = [URL]()
+        owner.firstWindow?.openURL = { opened.append($0); return true }
         owner.makeWindow = { make("Other") }
         let delegate = AppleDelegate(owner)
+        let local = URL(fileURLWithPath: "/tmp/One book.py")
+        let link = URL(string: "notes://open?name=week")!
+        delegate.application(app, open: [local])
+        precondition(opened.isEmpty)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
+        delegate.application(app, open: [link])
+        precondition(opened == [local, link])
         let menu = app.mainMenu!.item(withTitle: "File")!.submenu!
         precondition(menu.item(withTitle: "Import")?.keyEquivalent == "o")
         let window = app.windows.first { $0.title == key + "Import" }!
@@ -159,5 +168,29 @@ struct CheckApplication {
         restored.close()
         precondition(retired == 3)
         print("Initial menus, marked text, Tab, release and reopen passed")
+    }
+
+    static func checkDocking() {
+        var layout = DocumentLayout()
+        for name in ["one", "two", "three"] { layout.open(name) }
+        precondition(layout.move("one", toSecond: false, onto: "three"))
+        precondition(layout.first.ids == ["two", "three", "one"] && layout.selected == "three")
+        precondition(layout.move("two", toSecond: true))
+        precondition(layout.second.ids == ["two"] && layout.selected == "two")
+        let unchanged = layout
+        precondition(!layout.move("three", toSecond: true, onto: "missing") && layout == unchanged)
+        layout.stacked = true
+        layout.fraction = 0.6
+        let encoded = try! JSONEncoder().encode(layout)
+        var restored = try! JSONDecoder().decode(DocumentLayout.self, from: encoded)
+        precondition(restored == layout)
+        restored.first.ids += ["one", "missing"]
+        restored.fraction = 3
+        restored.restore(available: ["two", "one"])
+        precondition(restored.all == ["one", "two"] && restored.fraction == 0.75)
+        restored.merge()
+        precondition(restored.selected == "two" && restored.second.ids.isEmpty)
+        restored.close("two")
+        precondition(restored.selected == "one")
     }
 }

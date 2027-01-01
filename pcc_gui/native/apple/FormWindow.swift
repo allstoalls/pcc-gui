@@ -44,6 +44,13 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
         if let scene = view.scene {
             content.preferredSize = CGSize(width: scene.width, height: scene.height)
             content.showCommands = { view.palette = true }
+            if scene.openURL == true {
+                content.openURL = { url in
+                    guard view.scene?.openURL == true, url.absoluteString.utf8.count <= 65536 else { return false }
+                    view.send(-1, 24, url.absoluteString)
+                    return true
+                }
+            }
             content.focusChanged = { active in _ = request(id, active ? 15 : 16) }
             view.windowAction = { [weak owner] operation, value in
                 if operation == "openPanel" { return owner?.openPanel?(id, value) ?? false }
@@ -69,9 +76,11 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
         return make(view, id, owner)
     }
     if application {
-        func createScene(_ owner: AppleApplication?, _ name: String, _ parent: Int64) -> WindowContent? {
+        func createScene(_ owner: AppleApplication?, _ name: String, _ parent: Int64,
+                         document: Bool = false) -> WindowContent? {
             guard let owner else { return nil }
-            var fields: [Int64] = [handle, 0, parent, parent < 0 ? 14 : 19, 0, Int64(name.utf8.count), 0, 0]
+            let kind: Int64 = document ? 25 : (parent < 0 ? 14 : 19)
+            var fields: [Int64] = [handle, 0, parent, kind, 0, Int64(name.utf8.count), 0, 0]
             let code = name.utf8CString.withUnsafeBytes { bytes in
                 fields[4] = Int64(Int(bitPattern: bytes.baseAddress!))
                 return fields.withUnsafeMutableBytes { callback($0.baseAddress!) }
@@ -79,6 +88,7 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
             return code == 0 ? open(fields[0], owner) : nil
         }
         app.makeScene = { [weak app] name in createScene(app, name, -1) }
+        app.makeDocument = { [weak app] payload in createScene(app, payload, -1, document: true) }
         app.makePanel = { [weak app] parent, name in createScene(app, name, parent) }
         if surface.scene?.quitRequest == true {
             app.permitQuit = { request(handle, 20) >= 0 }
@@ -99,6 +109,13 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
         _ = request(handle, 4)
     }
     app.firstWindow?.permitClose = { surface.permitClose() }
+    if surface.scene?.openURL == true {
+        app.firstWindow?.openURL = { url in
+            guard surface.scene?.openURL == true, url.absoluteString.utf8.count <= 65536 else { return false }
+            surface.send(-1, 24, url.absoluteString)
+            return true
+        }
+    }
     #endif
     return app.run()
 }

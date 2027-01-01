@@ -12,6 +12,8 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_starter_survives_installation_and_preserves_existing_project(tmp_path):
     installed = tmp_path / ".agents/skills/pcc-app"
     shutil.copytree(ROOT / "skills/pcc-app", installed)
+    workspaces = (installed / "references/workspaces.md").read_text()
+    assert "open_document" in workspaces and "on_open_url" in workspaces
     generator = installed / "scripts/new_app.py"
     project = tmp_path / "Book tasks"
     title = "Read '书'\nNext"

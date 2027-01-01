@@ -13,6 +13,8 @@ final class WindowContent {
     var title = ""
     var restorationID = ""
     var sceneID = ""
+    var belongsToMain = false
+    var openURL: ((URL) -> Bool)?
     var surface: Int64?
     var preferredSize: CGSize?
     var focusChanged: (Bool) -> Void = { _ in }
@@ -42,6 +44,8 @@ final class AppleApplication {
     var firstWindow: WindowContent?
     var makeWindow: (() -> WindowContent?)?
     var makeScene: ((String) -> WindowContent?)?
+    var makeDocument: ((String) -> WindowContent?)?
+    var openURL: ((URL) -> Bool)?
     var routeWindow: ((String, String) -> Bool)?
     var makePanel: ((Int64, String) -> WindowContent?)?
     var openPanel: ((Int64, String) -> Bool)?
@@ -50,6 +54,7 @@ final class AppleApplication {
     var lastWindowClosed: () -> Void = {}
     var reopened: () -> Void = {}
     var initialWindowVisible = true
+    var closingWorkspace = false
     private(set) var finished = false
     private var preparing = false
 
@@ -117,6 +122,12 @@ final class AppleDelegate: UIResponder, UIApplicationDelegate {
         return true
     }
 
+    func application(_ application: UIApplication, open url: URL,
+                     options: [UIApplication.OpenURLOptionsKey: Any] = [:]) -> Bool {
+        guard let owner, !owner.finished else { return false }
+        return (owner.firstWindow?.openURL ?? owner.openURL)?(url) ?? false
+    }
+
     func applicationDidEnterBackground(_ app: UIApplication) {
         _ = owner?.save()
         _ = owner?.firstWindow?.permitClose()
@@ -155,6 +166,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     private let owner: AppleApplication
     private var windows: [ObjectIdentifier: (NSWindow, WindowContent)] = [:]
     private var quitting = false
+    private weak var primary: NSWindow?
+    private var launched = false
+    private var pendingURLs = [URL]()
     private var generated = [NSMenuItem]()
     private var displayed = [AppAction]()
     private var front: NSWindow? {
@@ -203,6 +217,21 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             show(owner.firstWindow ?? WindowContent(owner.content, release: owner.initialRelease))
             owner.firstWindow = nil
         }
+        launched = true
+        if !pendingURLs.isEmpty {
+            let urls = pendingURLs
+            pendingURLs.removeAll()
+            application(NSApp, open: urls)
+        }
+    }
+
+    func application(_ application: NSApplication, open urls: [URL]) {
+        guard !quitting, !owner.finished, !urls.isEmpty else { return }
+        guard launched else { pendingURLs.append(contentsOf: urls); return }
+        if windows.isEmpty { newWindow(nil) }
+        let receiver = active?.openURL ?? primary.flatMap { windows[ObjectIdentifier($0)]?.1.openURL }
+            ?? owner.openURL ?? windows.values.compactMap { $0.1.openURL }.first
+        for url in urls { _ = receiver?(url) }
     }
 
     private func show(_ content: WindowContent, parent: NSWindow? = nil) {
@@ -226,6 +255,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             }
         }
         window.isReleasedWhenClosed = false
+        if primary == nil && parent == nil && !content.belongsToMain { primary = window }
         window.delegate = self
         windows[ObjectIdentifier(window)] = (window, content)
         content.changed = { [weak self, weak window, weak content] in
@@ -274,7 +304,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     private func children(of parent: NSWindow) -> [(NSWindow, WindowContent)] {
-        (parent.childWindows ?? []).compactMap { windows[ObjectIdentifier($0)] }
+        var result = (parent.childWindows ?? []).compactMap { windows[ObjectIdentifier($0)] }
+        if parent === primary { result += windows.values.filter { $0.1.belongsToMain } }
+        return result
     }
 
     private func route(_ operation: String, _ value: String) -> Bool {
@@ -282,6 +314,15 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         if operation == "quit" {
             quit(nil)
             return quitting
+        }
+        if operation == "openDocument", let content = owner.makeDocument?(value) {
+            show(content)
+            return true
+        }
+        if operation == "closeScene", !value.isEmpty,
+           let (window, _) = windows.values.first(where: { $0.0.parent == nil && $0.1.sceneID == value }) {
+            window.performClose(nil)
+            return windows[ObjectIdentifier(window)] == nil
         }
         if operation == "openWindow", !value.isEmpty {
             if let (existing, _) = windows.values.first(where: { $0.0.parent == nil && $0.1.sceneID == value }) {
@@ -385,6 +426,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     private func closeAll() {
         quitting = true
+        owner.closingWorkspace = true
         for (window, _) in Array(windows.values) where window.parent == nil && windows[ObjectIdentifier(window)] != nil {
             if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
             window.close()
@@ -406,6 +448,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
     func windowWillClose(_ note: Notification) {
         guard let window = note.object as? NSWindow, windows[ObjectIdentifier(window)] != nil else { return }
+        let previous = owner.closingWorkspace
+        if window === primary { owner.closingWorkspace = true }
+        defer { owner.closingWorkspace = previous }
         window.delegate = nil
         // Keep the parent addressable until every child has released its session.
         for (child, _) in children(of: window) {
@@ -413,6 +458,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             child.close()
         }
         window.parent?.removeChildWindow(window)
+        if window === primary { primary = nil }
         guard let (_, content) = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
         if !window.frameAutosaveName.isEmpty {
             window.saveFrame(usingName: window.frameAutosaveName)

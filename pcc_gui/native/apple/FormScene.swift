@@ -11,7 +11,7 @@ struct FormItem: Decodable, Identifiable {
 struct FormRowInfo: Decodable {
     let key, label: String
     let hint, accessibilityValue: String?
-    let enabled, autofocus, submit, files: Bool?
+    let enabled, autofocus, submit, files, detach: Bool?
     let selection: String?
     let columns: [String]
     let items: [FormItem]
@@ -30,7 +30,7 @@ struct FormScene: Decodable {
     let rows: [String: FormRowInfo]
     let requests: [FormRequest]
     let working, drop: Bool
-    let files, dragEvents, quitRequest: Bool?
+    let files, dragEvents, quitRequest, openURL: Bool?
 
     func validate(_ tree: MountedSurface) throws {
         let controls = tree.ordered.filter { $0.kind == 2 }
@@ -43,7 +43,7 @@ struct FormScene: Decodable {
         for request in requests {
             guard request.id > 0, (0...86400000).contains(request.delay),
                   ["focus", "copy", "paste", "confirm", "open", "save", "timer",
-                   "openWindow", "openPanel", "closeWindow", "announce", "quit"].contains(request.op)
+                   "openWindow", "openPanel", "openDocument", "closeWindow", "announce", "quit"].contains(request.op)
             else { throw MountError.malformed }
         }
         guard rows.values.filter({ $0.autofocus == true }).count <= 1 else { throw MountError.malformed }
@@ -109,7 +109,7 @@ struct FormServices: ViewModifier {
 
     private func begin(_ item: FormRequest) {
         switch item.op {
-        case "openWindow", "openPanel", "closeWindow", "quit":
+        case "openWindow", "openPanel", "openDocument", "closeWindow", "quit":
             finish(item.id, surface.windowAction(item.op, item.text) ? item.text : nil)
         case "announce":
             AccessibilityNotification.Announcement(item.text).post()

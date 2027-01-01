@@ -22,6 +22,11 @@ will appear. Preserve the product's established language and visual style.
 - For document tabs, show the selected page with more than color. Give
   each close button a document-specific name. Preserve background drafts
   and keep the active tab visible when the strip overflows.
+- On desktop, use compact system controls and put the main content directly
+  in the workspace. Avoid stacked toolbars with repeated titles or large
+  cards around a single editor. Keep touch targets large on phones.
+- Let a compact window show the active page without discarding pane layout.
+  Show which file Run targets. Offer keyboard and menu alternatives to drag.
 - For a model client, show the active provider and where data will go.
   Offer an explicit history choice before switching from local to remote.
 

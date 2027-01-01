@@ -1,5 +1,6 @@
 """Python window policy and UI-thread actions for native application scenes."""
 
+import json
 import threading
 
 
@@ -119,10 +120,14 @@ class Application:
             raise RuntimeError("panel is already open for this parent")
         return self._mount(session, self.scenes[key], key, parent)
 
-    def _mount(self, session, scene, key, parent=None):
+    def mount_document(self, session, key, payload):
+        return self._mount(session, self.scenes[key], "", document=payload)
+
+    def _mount(self, session, scene, key, parent=None, document=None):
         if session.surface in self.windows:
             raise RuntimeError("surface already has a window")
         window = Window(self, session, scene, key, parent)
+        window.document = document
         self.windows[session.surface] = window
         if parent is not None:
             parent.panels[key] = window
@@ -187,6 +192,7 @@ class Window:
         self.serial = 0
         self.tasks = []
         self.on_drop = None
+        self.on_open_url = None
         self.on_files = None
         self.on_file_drag = None
         self.on_save = None
@@ -216,6 +222,7 @@ class Window:
             rows[str(row.node)] = {"key": key, "label": row.accessible,
                                    "hint": row.hint, "accessibilityValue": row.accessible_value,
                                    "enabled": row.enabled, "autofocus": row.autofocus,
+                                   "detach": row.tab_group is not None and row.tab_group.on_detach is not None,
                                    "submit": row.on_submit is not None, "files": row.on_files is not None,
                                    "columns": row.columns, "items": row.items,
                                    "selection": row.selection}
@@ -225,6 +232,7 @@ class Window:
                 "rows": rows, "drop": self.on_drop is not None,
                 "files": self.on_files is not None, "dragEvents": self.on_file_drag is not None,
                 "quitRequest": self.application.on_quit_request is not None,
+                "openURL": self.on_open_url is not None,
                 "requests": [pair[0] for pair in self.pending.values()],
                 "working": bool(self.tasks)}
 
@@ -251,6 +259,17 @@ class Window:
         if key not in self.application.scenes:
             raise KeyError(key)
         return self._request("openWindow", key, done)
+
+    def open_document(self, key, payload, done=None):
+        """Create an independent scene instance and report whether it opened."""
+        if key not in self.application.scenes:
+            raise KeyError(key)
+        if not isinstance(payload, str):
+            raise TypeError("a document payload must be text")
+        message = json.dumps([key, payload], ensure_ascii=False)
+        if len(message.encode("utf-8")) > 262144:
+            raise ValueError("a document handoff must fit within 256 KiB")
+        return self._request("openDocument", message, done)
 
     def open_panel(self, key, done=None):
         """Open one child per live parent and scene id on the desktop."""
@@ -318,6 +337,10 @@ class Window:
             self.session.dispatch(self._deliver)
         elif kind == 11 and self.on_drop is not None:
             self.session.dispatch(self.on_drop, value)
+        elif kind == 24 and node == -1 and self.on_open_url is not None:
+            if ":" not in value or not value.split(":", 1)[0] or "\0" in value or len(value.encode("utf-8")) > 65536:
+                return False
+            self.session.dispatch(self.on_open_url, value)
         else:
             return False
         return True

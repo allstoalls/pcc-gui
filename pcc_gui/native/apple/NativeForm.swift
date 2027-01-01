@@ -74,7 +74,7 @@ final class FormSurface: ObservableObject {
             return dispatch(packet)
         }
         let size = packet.load(fromByteOffset: 56, as: Int64.self)
-        if status == -5 && [1, 2, 5, 7, 8, 11, 17, 18, 21, 22].contains(kind) { return }
+        if status == -5 && [1, 2, 5, 7, 8, 11, 17, 18, 21, 22, 23, 24, 26].contains(kind) { return }
         guard status == 0, size >= 48, size <= capacity else {
             error = "Surface event failed (\(status))."
             return
@@ -148,10 +148,18 @@ struct NativeForm: View {
                        focus: $focus, hint: info?.hint ?? "",
                        submit: info?.submit == true ? { surface.send(row.id, 21, $0) } : nil,
                        changed: { surface.send(row.id, 2, $0) })
+                #if os(macOS)
+                .frame(minHeight: 21).padding(.horizontal, 8).padding(.vertical, 5)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+                .overlay(RoundedRectangle(cornerRadius: 6).stroke(
+                    focus == row.id ? Color.accentColor : Color.secondary.opacity(0.4),
+                    lineWidth: focus == row.id ? 2 : 1))
+                #else
                 .frame(minHeight: 24).padding(12)
                 .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(
                     focus == row.id ? Color.accentColor : Color.clear, lineWidth: 2))
+                #endif
         case 4:
             Button(row.text) { surface.send(row.id, 1) }
                 .frame(maxWidth: .infinity, minHeight: 44)
@@ -180,7 +188,13 @@ struct NativeForm: View {
         case 12:
             if let info {
                 FormTabs(row: row, info: info, select: { surface.send(row.id, 1, $0) },
-                         close: { surface.send(row.id, 22, $0) })
+                         close: { surface.send(row.id, 22, $0) },
+                         move: { source, target in
+                             guard source != target, let data = try? JSONEncoder().encode([source, target])
+                             else { return false }
+                             surface.send(row.id, 23, String(decoding: data, as: UTF8.self))
+                             return true
+                         }, detach: info.detach == true ? { surface.send(row.id, 26, $0); return true } : nil)
             }
         default:
             Text(row.text).fontWeight(.medium).draggable(row.text)
@@ -190,17 +204,27 @@ struct NativeForm: View {
 
     private var detail: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
+            VStack(alignment: .leading, spacing: 14) {
                 if let error = surface.error { Text(error).foregroundStyle(.red) }
                 ForEach(visible.filter { $0.role != 11 }) { row in
                     control(row).accessibilityIdentifier("node-\(row.id)")
                 }
             }.accessibilityElement(children: .contain)
+                #if os(macOS)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.horizontal, 22).padding(.vertical, 18)
+                #else
                 .padding(28).frame(maxWidth: 510, alignment: .leading)
                 .background(.background, in: RoundedRectangle(cornerRadius: 24))
                 .shadow(color: .black.opacity(0.065), radius: 18, y: 8)
                 .padding(20).frame(maxWidth: .infinity)
-        }.background(Color.indigo.opacity(0.055)).tint(.indigo)
+                #endif
+        }
+        #if os(macOS)
+        .background(.background)
+        #else
+        .background(Color.indigo.opacity(0.055)).tint(.indigo)
+        #endif
     }
 
     var body: some View {
@@ -231,7 +255,7 @@ struct NativeForm: View {
         .contextMenu {
             ForEach(actions.filter(\.context)) { command in action(command) }
         }
-        .font(.custom("Helvetica Neue", size: CGFloat(surface.scene?.fontSize ?? 16), relativeTo: .body))
+        .font(.system(size: CGFloat(surface.scene?.fontSize ?? 16)))
         .preferredColorScheme(theme == "dark" ? .dark : (theme == "light" ? .light : nil))
         .modifier(FormServices(surface: surface, focus: $focus))
         .onAppear {

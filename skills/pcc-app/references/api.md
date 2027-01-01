@@ -64,6 +64,8 @@ explicit id. Pass `can_close=callback` to block a close with `False` and
 `group.selected is None` when the last enabled page disappears. See
 [Quick Notes](https://github.com/allstoalls/pcc-gui/blob/main/examples/kernel_surfaces/tabbed_notes.py)
 for keyboard commands, separate editor identities and a working empty state.
+See [workspaces](workspaces.md) for tab moves, document handoff, the shared
+Apple split view, file associations and deep links.
 
 ## Commands and services
 

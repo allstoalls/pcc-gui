@@ -40,7 +40,11 @@ int32_t pcc_surface_present_v2(const struct pcc_form_config_v2 *);
  * about quitting (zero permits), and kind 21 submits committed field text.
  * Roles 8..12 use kind 1 with the selected item's UTF-8 id. Kind 22
  * requests a tab close by UTF-8 id on role 12. Kinds 17, 18, 21 and
- * 22 return mount batches. */
+ * 22 return mount batches. Kind 23 moves a tab by JSON [id, target].
+ * Kind 24 delivers a system URL to node -1. Kind 25 creates an independent
+ * document from [registered scene id, payload] and returns a fresh handle.
+ * Kind 26 asks the target tab group to detach a page by id. Kinds 23,
+ * 24 and 26 return mount batches. */
 int32_t pcc_surface_present_v3(const struct pcc_form_config_v2 *);
 #ifdef __cplusplus
 }

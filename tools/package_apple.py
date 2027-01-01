@@ -26,7 +26,7 @@ def run(*command, **options):
     subprocess.run(command, check=True, timeout=options.pop("timeout", 180), **options)
 
 
-def metadata(name, executable, identifier, target, kind):
+def metadata(name, executable, identifier, target, kind, *, schemes=(), document_types=()):
     values = dict(CFBundleName=name, CFBundleDisplayName=name, CFBundleExecutable=executable,
                   CFBundleIdentifier=identifier, CFBundlePackageType=kind, CFBundleInfoDictionaryVersion="6.0",
                   CFBundleVersion="1", CFBundleShortVersionString="1.0",
@@ -39,6 +39,16 @@ def metadata(name, executable, identifier, target, kind):
             values.update(UILaunchStoryboardName="LaunchScreen", UIApplicationSupportsIndirectInputEvents=True,
                           UIFileSharingEnabled=True, LSSupportsOpeningDocumentsInPlace=True,
                           UIRequiredDeviceCapabilities=["arm64"])
+    if kind == "APPL" and schemes:
+        if any(not re.fullmatch(r"[a-z][a-z0-9.+-]{1,62}", scheme)
+               or scheme in ("file", "http", "https", "data", "mailto") for scheme in schemes):
+            raise ValueError("expected a custom lowercase URL scheme")
+        values["CFBundleURLTypes"] = [dict(CFBundleURLName=identifier, CFBundleURLSchemes=list(schemes))]
+    if kind == "APPL" and document_types:
+        if any(not re.fullmatch(r"[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+", t) for t in document_types):
+            raise ValueError("expected a document type identifier")
+        values["CFBundleDocumentTypes"] = [dict(CFBundleTypeName=name + " document",
+            CFBundleTypeRole="Viewer", LSHandlerRank="Alternate", LSItemContentTypes=list(document_types))]
     return values
 
 
@@ -94,10 +104,13 @@ def build_host(parent, target, host, module, *, headers=False):
         for leaf in [module, "Resources"] + (["Headers", "Modules"] if headers else []):
             (framework / leaf).symlink_to("Versions/Current/" + leaf)
     install = "@rpath/" + str((root / module).relative_to(parent))
+    sources = {source.name: source for source in host.glob("*.swift")}
+    for shared in ("MountBatch.swift", "AppleApplication.swift", "DocumentWorkspace.swift"):
+        sources[shared] = HOST / shared
     run("xcrun", "--sdk", sdk, "swiftc", "-swift-version", "5", "-sdk", sdk_path,
         "-target", triple, "-parse-as-library", "-module-name", module, "-emit-library",
         "-Xlinker", "-install_name", "-Xlinker", install, "-o", root / module,
-        *sorted(set(host.glob("*.swift")) | {HOST / "MountBatch.swift", HOST / "AppleApplication.swift"}))
+        *sorted(sources.values()))
     return framework
 
 
@@ -151,7 +164,8 @@ def package(args, *, host, module, callback, entry):
         stamp_host_sdk(source, binary, args.target, callback)
         binary.chmod(0o755)
         (root / "Info.plist").write_bytes(plistlib.dumps(metadata(
-            destination.stem, module, args.identifier, args.target, "APPL")))
+            destination.stem, module, args.identifier, args.target, "APPL",
+            schemes=args.url_scheme, document_types=args.document_type)))
         if not mac:
             run("xcrun", "--sdk", TARGETS[args.target][0], "ibtool",
                 "--minimum-deployment-target", "17.0", "--target-device", "iphone",
@@ -178,6 +192,8 @@ def options(description, identifier):
     parser.add_argument("--engine", type=Path, help="reuse a matching compiled entry")
     parser.set_defaults(program=None)
     parser.add_argument("--identifier", default=identifier)
+    parser.add_argument("--url-scheme", action="append", default=[], help="custom URL scheme")
+    parser.add_argument("--document-type", action="append", default=[], help="accepted document UTI")
     parser.add_argument("--identity", default="-")
     parser.add_argument("--profile", type=Path)
     parser.add_argument("--entitlements", type=Path)

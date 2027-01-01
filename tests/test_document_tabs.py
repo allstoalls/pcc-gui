@@ -42,6 +42,41 @@ def test_cycle_wraps_and_active_close_prefers_the_next_enabled_neighbor():
         group.select("more")
 
 
+def test_drop_and_document_handoff_require_live_tabs_and_preserve_the_source():
+    opened = []
+
+    def setup(w):
+        group = TabGroup(w.session, [Tab("one", "One"), Tab("two", "Two"), Tab("off", "Off", enabled=False)],
+                         on_detach=lambda key: w.open_document("note", key, opened.append))
+        w.on_open_url = opened.append
+        return lambda: [tabs("bar", "Pages", group)]
+
+    app = Application(Scene(setup, "Viewer"))
+    app.register(Scene(lambda w: lambda: [], "Note", identifier="note"))
+    form = Form(1, app.mount)
+    host = Adapter()
+    form.reconcile(host)
+    node = host.nodes[0]
+    for invalid in ("not json", "null", "[1,2]", '["one","missing"]', '["off","one"]'):
+        assert not form.event(0, node, 23, invalid)
+    assert form.event(0, node, 23, '["one","two"]')
+    form.reconcile(host)
+    assert [item["id"] for item in form.controls["bar"].items] == ["two", "one", "off"]
+    assert not form.event(0, node, 26, "off")
+    assert form.event(0, node, 26, "one")
+    w = app.windows[1]
+    assert w.pending[1][0]["op"] == "openDocument"
+    assert form.event(0, 1, 8, "") and opened == [None]
+    assert form.controls["bar"].selection == "one"
+    assert not form.event(0, node, 24, "notes://open")
+    assert form.event(0, -1, 24, "notes://open") and opened[-1] == "notes://open"
+    doc = Form(2, lambda s: app.mount_document(s, "note", "two"))
+    assert app.windows[2].document == "two" and not app.named
+    form.close()
+    assert not doc.session.closed
+    doc.close()
+
+
 def test_invalid_selection_duplicate_keys_and_wrong_owner_are_rejected():
     session = AppSession(1)
     with pytest.raises(ValueError, match="unique"):

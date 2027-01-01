@@ -39,7 +39,9 @@ loading any native ABI module in the host interpreter.
 - Put state under the owning window. Derive controls from signals and use
   stable domain ids for rows. Apply edits in handlers, keeping render pure.
 - Use a TabGroup for multiple documents in one window. Key each editor
-  and draft by document id. Test switching and closing a background tab.
+  and draft by document id. For dragging, detachable windows, saved splits
+  and file or URL launches, see [document workspaces](references/workspaces.md).
+  Exercise cancellation, a stale handoff and closing a background tab.
 - Provide one command per intention, reuse it across shortcuts and menus,
   and verify enabled state and keyboard focus after each transition.
 - Use field submission for committed text. Give disabled controls, file

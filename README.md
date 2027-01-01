@@ -210,6 +210,12 @@ tabs the selection is `None`. A `can_close(key)` callback can veto a close.
 Use `on_close(key)` for per-document cleanup and the window lifecycle for
 the whole session. Quick Notes stores drafts in memory.
 
+Drag a title onto another tab to reorder. On Mac the tab menu also moves
+a page. Quick Notes can open a new window by dragging to its window icon
+or releasing outside the window. The source closes only after the new
+scene opens. See [document workspaces](skills/pcc-app/references/workspaces.md)
+for the handoff contract, the shared split view and URL registration.
+
 ### Android form consumer
 
 [PccFormView](pcc_gui/native/android/PccFormView.java) renders the adaptive

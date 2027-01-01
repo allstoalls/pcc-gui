@@ -1,5 +1,7 @@
 """Declarative controls for a single adaptive form on an engine surface."""
 
+import json
+
 from pcc_gui_session import AppSession
 from pcc_gui_drop import decode_file_drop
 
@@ -168,7 +170,7 @@ class Form:
             return False
         if kind == 0:
             return self.revision == 0 and node == -1
-        if kind in (17, 18, 21, 22):
+        if kind in (17, 18, 21, 22, 23, 26):
             return self._scene_event(node, kind, value)
         if kind >= 5 and self.session.window is not None:
             return self.session.window.event(node, kind, value)
@@ -200,11 +202,26 @@ class Form:
                     break
             if target is None or not target.enabled:
                 return False
-        if kind == 22:
+        if kind == 23:
+            if target is None or target.role != 12:
+                return False
+            try:
+                move = json.loads(value)
+            except (ValueError, RecursionError):
+                return False
+            if not isinstance(move, list) or len(move) != 2 or not all(isinstance(k, str) for k in move):
+                return False
+            return self.session.dispatch(target.tab_group.move, move[0], move[1])
+        if kind in (22, 26):
             if target is None or target.role != 12 or value not in target.choices:
                 return False
             if not any(item["id"] == value and item["closable"] for item in target.items):
                 return False
+            if kind == 26:
+                if target.tab_group.on_detach is None:
+                    return False
+                self.session.dispatch(target.tab_group.on_detach, value)
+                return True
             # Even a veto can issue a confirmation dialog and needs a commit.
             self.session.dispatch(target.tab_group.close, value)
             return True

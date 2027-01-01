@@ -1,17 +1,38 @@
 # Native application coverage
 
-This comparison covers the Python Application API and its Apple hosts.
-The reference is Native Shell at
-[ec562ba](https://github.com/longbridge/nsh/tree/ec562ba5a1e111d1837cd09b11517cc2f3e42f43).
-The implementations and wire formats are independent.
+The Python Application API uses the shared Apple window host. Each surface
+owns a session. Tab and editor identities survive changes in presentation.
 
-| Area and reference | PCC behavior | Remaining work |
-| --- | --- | --- |
-| [Tabs](https://github.com/longbridge/nsh/blob/ec562ba5a1e111d1837cd09b11517cc2f3e42f43/website/elements/tabs.md) and [docking](https://github.com/longbridge/nsh/blob/ec562ba5a1e111d1837cd09b11517cc2f3e42f43/crates/nsh-base/src/dock/tab_group.rs) | One session-owned tab group per strip, keyboard navigation, selected and disabled states, close veto and adjacent selection. [Quick Notes](../examples/kernel_surfaces/tabbed_notes.py) preserves independent drafts by id. | Reorder by dragging, detach a document, split and dock groups, restore editor selection and scroll per document. |
-| [Windows](https://github.com/longbridge/nsh/blob/ec562ba5a1e111d1837cd09b11517cc2f3e42f43/docs/dev/window-model.md) | On Mac, independent windows, shared named scenes, owned panels, key window commands, frame slots, close veto, quit and reopen. | Check display changes during restore. Expose document-open events and deep links to Python scenes. |
-| [Focus](https://github.com/longbridge/nsh/blob/ec562ba5a1e111d1837cd09b11517cc2f3e42f43/crates/nsh-core/src/core/tests/focus.rs) | Initial field focus, forward and reverse field traversal on Mac, command picker restoration, disabled event rejection and marked-text protection. | General focus scopes for nested custom controls, modal focus return and live screen-reader checks. |
-| [File drops](https://github.com/longbridge/nsh/blob/ec562ba5a1e111d1837cd09b11517cc2f3e42f43/docs/dev/file-drop.md) | Native file URL providers, ordered batches, target highlighting, enter/leave and a single delivery. Text has a separate handler. | Promised files, movement during hover, drag-out of files and sandboxed access to contents. |
-| Host coverage | Mac and iOS use application metadata. Android has a separate form receiver. | Qualify features on each platform before relying on them. Desktop window commands require macOS. |
+| Service | Behavior |
+| --- | --- |
+| Windows | Independent windows, shared named scenes, owned panels, key window commands, restored frames, close veto, quit and reopen on macOS. |
+| Tabs | The Python group handles stable selection, keyboard navigation, disabled pages, reordering and veto. [Quick Notes](../examples/kernel_surfaces/tabbed_notes.py) uses a new document scene for a detached draft. |
+| Workspace | The Apple host supplies DocumentStrip, DocumentLayout and a resizable DocumentSplit. Studio uses the same strip for both panes. The phone can show one active page while retaining the saved split. |
+| Text | Initial field focus, traversal on Mac, picker restoration, disabled event rejection, marked text and committed Return events. |
+| Drops | File URL providers deliver ordered metadata. A target highlights on entry. Text uses a separate handler. |
+| Host coverage | Mac and iOS share application metadata. Android has a separate form receiver. Desktop windows require macOS. |
+
+## Documents and links
+
+Set `window.on_open_url` in setup. Package with `--document-type public.python-script`
+or `--url-scheme mynotes` to opt in. The callback receives an absolute URL
+string on the UI thread. Check the scheme, host, allowed operations and
+document ownership before acting. A system open event never runs a script
+by itself. A file URL does not provide persistent read access.
+
+Call `group.move(key, target)` to move to the target index. The selected id
+stays the same. Set `group.on_detach` on Mac for a new window destination.
+`window.open_document(scene_id, payload, done)` constructs a fresh scene
+with `window.document` set to the payload. The JSON handoff has a 256 KiB
+limit. Use a document id for large files. Only close the source after
+`done` receives a non-null result and the source still matches the handoff.
+Dropping on the new-window button or releasing outside the Mac window
+requests detachment. An aborted gesture never moves a document.
+
+The Apple layout model stores pane membership, active ids, axis and split
+fraction. Decode into a temporary layout, call `restore(available:)` with
+the current file ids, then publish once. Keep document buffers outside
+the layout. Save a versioned layout after changes and at shutdown.
 
 ## Drop contract
 

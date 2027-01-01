@@ -8,6 +8,9 @@ A capability must work through component -> render -> event -> state -> re-rende
 Keep one canonical framework implementation in `pcc_gui`; examples demonstrate
 and validate it. Absorb useful UI concepts without requiring React, a browser,
 Electron, a WebView or a host Python fallback as the native execution owner.
+Implement reference interactions independently. Describe the project's own APIs
+in source, examples, guides and skills. Keep comparison notes outside the tree
+and preserve all required third-party notices.
 
 [Core Intent](../pcc/docs/project-intent.md) and
 [compiler contracts](../pcc/docs/compiler-contract.md) define the shared target:

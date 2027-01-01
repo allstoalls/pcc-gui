@@ -1,5 +1,7 @@
 """An in-memory notebook with independent tabs in each window."""
 
+import sys
+
 from pcc_gui_application import Application, Command, Scene
 from pcc_gui_apple import present
 from pcc_gui_form import button, caption, field, heading, label, tabs
@@ -15,6 +17,19 @@ def setup(window):
         del drafts[key]
 
     group = TabGroup(session, [Tab("ideas", "Ideas"), Tab("reading", "Reading")], on_close=discard)
+
+    def detach(key):
+        draft = drafts[key]
+        snapshot = draft.value
+
+        def opened(result):
+            if result is not None and drafts.get(key) is draft and draft.value == snapshot:
+                group.close(key)
+
+        window.open_document("note", snapshot, opened)
+
+    if sys.platform == "darwin":
+        group.on_detach = detach
 
     def new_note():
         serial.value += 1
@@ -51,9 +66,19 @@ def setup(window):
     return render
 
 
+def single_note(window):
+    draft = window.session.signal(window.document)
+
+    def edit(text):
+        draft.value = text
+
+    return lambda: [heading("title", "Note"), field("draft", draft.value, edit, "Note text", autofocus=True)]
+
+
 def main():
-    return Application(Scene(setup, "Quick Notes", (630, 460), "quick-notes"),
-                       multiple=True).run(present)
+    app = Application(Scene(setup, "Quick Notes", (570, 340), "quick-notes", font_size=14), multiple=True)
+    app.register(Scene(single_note, "Note", (480, 340), "note"))
+    return app.run(present)
 
 
 if __name__ == "__main__":
