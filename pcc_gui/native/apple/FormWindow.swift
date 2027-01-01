@@ -34,12 +34,21 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
         return code == 0 ? fields[0] : -1
     }
     #if os(macOS)
-    func make(_ view: FormSurface, _ id: Int64) -> WindowContent {
+    func make(_ view: FormSurface, _ id: Int64, _ owner: AppleApplication) -> WindowContent {
         let content = WindowContent(NativeForm(surface: view)) {
             view.retire()
             _ = request(id, 4)
         }
         content.restorationID = view.scene?.identifier ?? ""
+        content.surface = id
+        if let scene = view.scene {
+            content.preferredSize = CGSize(width: scene.width, height: scene.height)
+            content.showCommands = { view.palette = true }
+            content.focusChanged = { active in _ = request(id, active ? 15 : 16) }
+            view.windowAction = { [weak owner] operation, value in
+                owner?.routeWindow?(operation, value) ?? false
+            }
+        }
         content.invoke = { view.send(-1, 5, $0) }
         content.permitClose = { view.permitClose() }
         view.changedScene = { [weak content] next in
@@ -50,20 +59,32 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
         if let scene = view.scene { view.changedScene(scene) }
         return content
     }
-    app.firstWindow = make(surface, handle)
+    app.firstWindow = make(surface, handle, app)
+    func open(_ id: Int64, _ owner: AppleApplication) -> WindowContent? {
+        guard id > 0 else { return nil }
+        let view = FormSurface(handle: id, dispatch: callback, application: application)
+        view.send(-1, 0)
+        guard view.error == nil else { _ = request(id, 4); return nil }
+        return make(view, id, owner)
+    }
     if application {
+        app.makeScene = { [weak app] name in
+            guard let app else { return nil }
+            var fields: [Int64] = [handle, 0, -1, 14, 0, Int64(name.utf8.count), 0, 0]
+            let code = name.utf8CString.withUnsafeBytes { bytes in
+                fields[4] = Int64(Int(bitPattern: bytes.baseAddress!))
+                return fields.withUnsafeMutableBytes { callback($0.baseAddress!) }
+            }
+            return code == 0 ? open(fields[0], app) : nil
+        }
         app.lastWindowClosed = { _ = request(handle, 12) }
         app.reopened = { _ = request(handle, 13) }
     }
     if flags & 1 != 0 {
         app.quitMode = flags & 2 != 0 ? .explicit : .lastWindow
-        app.makeWindow = {
-            let next = request(handle, 3)
-            guard next > 0 else { return nil }
-            let view = FormSurface(handle: next, dispatch: callback, application: application)
-            view.send(-1, 0)
-            guard view.error == nil else { _ = request(next, 4); return nil }
-            return make(view, next)
+        app.makeWindow = { [weak app] in
+            guard let app else { return nil }
+            return open(request(handle, 3), app)
         }
     }
     #else

@@ -38,7 +38,8 @@ struct FormScene: Decodable {
         else { throw MountError.malformed }
         for request in requests {
             guard request.id > 0, (0...86400000).contains(request.delay),
-                  ["focus", "copy", "paste", "confirm", "open", "save", "timer"].contains(request.op)
+                  ["focus", "copy", "paste", "confirm", "open", "save", "timer",
+                   "openWindow", "closeWindow"].contains(request.op)
             else { throw MountError.malformed }
         }
         for row in controls {
@@ -94,6 +95,8 @@ struct FormServices: ViewModifier {
 
     private func begin(_ item: FormRequest) {
         switch item.op {
+        case "openWindow", "closeWindow":
+            finish(item.id, surface.windowAction(item.op, item.text) ? item.text : nil)
         case "open": open = true
         case "save": save = true
         case "confirm": confirm = true

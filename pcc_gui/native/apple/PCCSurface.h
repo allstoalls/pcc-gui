@@ -31,7 +31,9 @@ int32_t pcc_surface_present_v2(const struct pcc_form_config_v2 *);
  * and 11 (text drop) produce mount batches. Kind 6 copies the current
  * UTF-8 scene JSON into batch without advancing revision. Kind 9 asks
  * permission to close (0 permits, 1 vetoes). Kinds 12/13 notify the
- * original application of last close and reopen. Collection roles
+ * original application of last close and reopen. Kind 14 requests a
+ * new instance of a named scene by UTF-8 id. Kinds 15 and 16 report
+ * gaining and losing keyboard focus for a live surface. Collection roles
  * 8..11 use kind 1 with the selected item's UTF-8 id. */
 int32_t pcc_surface_present_v3(const struct pcc_form_config_v2 *);
 #ifdef __cplusplus

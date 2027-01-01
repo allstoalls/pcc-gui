@@ -1,5 +1,7 @@
 """A native reading list with independent windows, commands and local text files."""
 
+import sys
+
 from pcc_gui_application import Application, Command, Scene
 from pcc_gui_apple import present
 from pcc_gui_form import button, caption, collection, field, heading, label, progress
@@ -77,10 +79,32 @@ def setup(window):
     return render
 
 
+def notebook(window):
+    note = window.session.signal("")
+
+    def edit(text):
+        note.value = text
+
+    def render():
+        return [
+            heading("heading", "Reading notes"),
+            field("note", note.value, edit, "A line to remember"),
+            label("length", str(len(note.value)) + " characters"),
+            button("close", "Close notes", lambda: window.close_window(), False),
+        ]
+
+    return render
+
+
 def main():
     app = Application(Scene(setup, "Reading Room", (880, 590), "reading-room"), multiple=True,
                       keep_alive=True)
-    app.command(Command("find", "Focus title", lambda w: w.focus("title"), "cmd+f", toolbar=True))
+    app.command(Command("find", "Focus title", lambda w: w.focus("title"), "cmd+f", toolbar=True,
+                        enabled=lambda w: not w.key))
+    if sys.platform == "darwin":
+        app.register(Scene(notebook, "Reading notes", (455, 365), "notebook"))
+        app.command(Command("notes", "Reading notes", lambda w: w.open_scene("notebook"),
+                            "cmd+j", toolbar=True, keywords=["journal", "memo"]))
     return app.run(present)
 
 

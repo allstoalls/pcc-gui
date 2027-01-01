@@ -133,6 +133,27 @@ def receive(packet: c_ptr) -> int:
     try:
         handle = load_i64(packet, 0)
         kind = load_i64(packet, 24)
+        if kind == 14:
+            size = load_i64(packet, 40)
+            if handle not in _applications or size < 1 or size > 1048576 or ptr_is_null(load_ptr(packet, 32)):
+                return -8
+            app = _applications[handle]
+            key = _text(load_ptr(packet, 32), size)
+            if key not in app.scenes or key in app.named:
+                return -8
+            store_i64(packet, 0, _open_form(lambda session: app.mount_named(session, key)))
+            return 0
+        if kind == 15 or kind == 16:
+            if handle not in _forms:
+                return -8
+            window = _forms[handle].session.window
+            if window is None:
+                return -8
+            if kind == 15:
+                window.application.focused = window
+            elif window.application.focused is window:
+                window.application.focused = None
+            return 0
         if kind == 12 or kind == 13:
             if handle not in _applications:
                 return -8

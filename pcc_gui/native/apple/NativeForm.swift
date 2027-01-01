@@ -13,6 +13,9 @@ final class FormSurface: ObservableObject {
     private var closed = false
     private let application: Bool
     private(set) var scene: FormScene?
+    @Published var palette = false
+    var pendingCommand: String?
+    var windowAction: (String, String) -> Bool = { _, _ in false }
     var changedScene: (FormScene) -> Void = { _ in }
 
     func retire() { closed = true; changedScene = { _ in } }
@@ -81,6 +84,7 @@ final class FormSurface: ObservableObject {
 struct NativeForm: View {
     @ObservedObject var surface: FormSurface
     @State private var focus: Int64?
+    @State private var restoreFocus: Int64?
     @State private var compactColumn = NavigationSplitViewColumn.detail
 
     private var visible: [MountRow] {
@@ -166,6 +170,9 @@ struct NativeForm: View {
                 HStack {
                     ForEach(actions.filter(\.toolbar)) { command in action(command) }
                     Spacer()
+                    Button { surface.palette = true } label: {
+                        Image(systemName: "magnifyingglass").frame(width: 26, height: 24)
+                    }.accessibilityLabel("Show commands")
                     Menu {
                         ForEach(actions) { command in action(command) }
                     } label: { Image(systemName: "ellipsis.circle").accessibilityLabel("Actions") }
@@ -186,5 +193,18 @@ struct NativeForm: View {
         .font(.custom("Helvetica Neue", size: CGFloat(surface.scene?.fontSize ?? 16), relativeTo: .body))
         .preferredColorScheme(theme == "dark" ? .dark : (theme == "light" ? .light : nil))
         .modifier(FormServices(surface: surface, focus: $focus))
+        .onChange(of: surface.palette) { _, shown in
+            if shown { restoreFocus = focus }
+        }
+        .sheet(isPresented: $surface.palette, onDismiss: {
+            if let id = restoreFocus, surface.tree.rows[id]?.role == 3 { focus = id }
+            restoreFocus = nil
+            if let command = surface.pendingCommand {
+                surface.pendingCommand = nil
+                surface.send(-1, 5, command)
+            }
+        }) {
+            CommandPicker(surface: surface)
+        }
     }
 }

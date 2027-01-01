@@ -156,6 +156,15 @@ in the contextual menu. On macOS the scene identifier opts into window
 frame restoration. A window's `on_save` can veto a Mac close. On iOS
 backgrounding triggers a save without closing the session.
 
+Press Command-Shift-P or use the search button to find commands by title,
+menu, shortcut and keywords. Arrow keys skip disabled actions. Escape clears
+the query first and dismisses an empty search. The previous text field
+regains focus. On Mac, Reading Room registers an additional scene for
+notes. Press Command-J twice to focus the same notes window. The app's
+`named` registry maps stable scene ids to live windows. A close request
+uses that instance's surface handle, so a delayed request cannot close a
+new window with the same name. `app.focused` follows the Mac key window.
+
 Use `collection` with stable ids and a list, tree, table or leading sidebar.
 Provide a field label for assistive technology. A scene accepts a system,
 light or dark theme and a base font size. File selection and text drops

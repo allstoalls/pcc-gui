@@ -3,6 +3,7 @@ import SwiftUI
 struct AppAction: Codable, Identifiable, Equatable {
     let id, title, menu, shortcut: String
     let toolbar, context, enabled: Bool
+    var keywords: [String]? = nil
 }
 
 @MainActor
@@ -11,6 +12,11 @@ final class WindowContent {
     let release: () -> Void
     var title = ""
     var restorationID = ""
+    var sceneID = ""
+    var surface: Int64?
+    var preferredSize: CGSize?
+    var focusChanged: (Bool) -> Void = { _ in }
+    var showCommands: (() -> Void)?
     var commands: [AppAction] = []
     var invoke: (String) -> Void = { _ in }
     var permitClose: () -> Bool = { true }
@@ -35,6 +41,8 @@ final class AppleApplication {
     var initialRelease: () -> Void = {}
     var firstWindow: WindowContent?
     var makeWindow: (() -> WindowContent?)?
+    var makeScene: ((String) -> WindowContent?)?
+    var routeWindow: ((String, String) -> Bool)?
     var quitMode: QuitMode = .lastWindow
     var lastWindowClosed: () -> Void = {}
     var reopened: () -> Void = {}
@@ -154,6 +162,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     init(_ owner: AppleApplication) { self.owner = owner }
 
     func applicationDidFinishLaunching(_ note: Notification) {
+        owner.routeWindow = { [weak self] operation, value in
+            self?.route(operation, value) ?? false
+        }
         let menu = NSMenu()
         func section(_ title: String) -> NSMenu {
             let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
@@ -192,7 +203,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         let window = AppleWindow(contentViewController: NSHostingController(rootView: content.view))
         window.title = content.title.isEmpty ? title : content.title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.setContentSize(owner.initialSize)
+        window.setContentSize(content.preferredSize ?? owner.initialSize)
         window.contentMinSize = owner.minimumSize
         window.center()
         if let previous = front {
@@ -232,6 +243,34 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard let window = notification.object as? NSWindow,
               let content = windows[ObjectIdentifier(window)]?.1 else { return }
         updateMenu(content.commands)
+        content.focusChanged(true)
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        guard let window = notification.object as? NSWindow else { return }
+        windows[ObjectIdentifier(window)]?.1.focusChanged(false)
+    }
+
+    private func route(_ operation: String, _ value: String) -> Bool {
+        guard !quitting, !owner.finished else { return false }
+        if operation == "openWindow", !value.isEmpty {
+            if let (existing, _) = windows.values.first(where: { $0.1.sceneID == value }) {
+                existing.deminiaturize(nil)
+                existing.makeKeyAndOrderFront(nil)
+                return true
+            }
+            guard let content = owner.makeScene?(value) else { return false }
+            content.sceneID = value
+            show(content)
+            return true
+        }
+        if operation == "closeWindow", let handle = Int64(value),
+           let (window, _) = windows.values.first(where: { $0.1.surface == handle }) {
+            guard window.attachedSheet == nil else { return false }
+            window.performClose(nil)
+            return windows[ObjectIdentifier(window)] == nil
+        }
+        return false
     }
 
     private func updateMenu(_ commands: [AppAction]) {
@@ -239,6 +278,14 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         for item in generated.reversed() { item.menu?.removeItem(item) }
         generated.removeAll()
         displayed = commands
+        if !commands.isEmpty, !commands.contains(where: { $0.shortcut == "cmd+shift+p" }),
+           let edit = main.item(withTitle: "Edit")?.submenu {
+            let palette = edit.addItem(withTitle: "Show Commands…", action: #selector(showCommands(_:)),
+                                       keyEquivalent: "p")
+            palette.keyEquivalentModifierMask = [.command, .shift]
+            palette.target = self
+            generated.append(palette)
+        }
         for command in commands {
             let group: NSMenu
             if let existing = main.item(withTitle: command.menu)?.submenu {
@@ -267,10 +314,13 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     func validateMenuItem(_ item: NSMenuItem) -> Bool {
+        if item.action == #selector(showCommands(_:)) { return active?.showCommands != nil }
         guard item.action == #selector(invokeCommand(_:)) else { return true }
         guard let id = item.representedObject as? String else { return false }
         return active?.commands.contains { $0.id == id && $0.enabled } == true
     }
+
+    @objc private func showCommands(_ sender: Any?) { active?.showCommands?() }
 
     @objc private func invokeCommand(_ item: NSMenuItem) {
         guard let id = item.representedObject as? String, validateMenuItem(item) else { return }

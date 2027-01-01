@@ -24,7 +24,7 @@ class Command:
     """An action invoked with the active Window, regardless of its presentation."""
 
     def __init__(self, name, title, action, shortcut="", menu="Actions",
-                 toolbar=False, context=False, enabled=None):
+                 toolbar=False, context=False, enabled=None, keywords=()):
         if not name or not title or not menu or not callable(action):
             raise ValueError("a command needs an id, title, menu and action")
         self.name = name
@@ -35,6 +35,9 @@ class Command:
         self.toolbar = toolbar
         self.context = context
         self.enabled = enabled
+        if isinstance(keywords, str) or not all(isinstance(word, str) for word in keywords):
+            raise ValueError("keywords must be a sequence of strings")
+        self.keywords = list(keywords)
 
     def available(self, window):
         return self.enabled is None or bool(self.enabled(window))
@@ -42,7 +45,7 @@ class Command:
     def describe(self, window):
         return {"id": self.name, "title": self.title, "menu": self.menu,
                 "shortcut": self.shortcut, "toolbar": self.toolbar,
-                "context": self.context, "enabled": self.available(window)}
+                "context": self.context, "enabled": self.available(window), "keywords": self.keywords}
 
 
 def _register(commands, item):
@@ -80,6 +83,9 @@ class Application:
         self.keep_alive = keep_alive
         self.commands = {}
         self.windows = {}
+        self.scenes = {}
+        self.named = {}
+        self.focused = None
         self.on_last_window_closed = None
         self.on_reopen = None
 
@@ -89,12 +95,31 @@ class Application:
         return _register(self.commands, item)
 
     def mount(self, session):
+        return self._mount(session, self.scene, "")
+
+    def register(self, scene):
+        """Register an opt-in singleton scene beside the ordinary window factory."""
+        key = scene.identifier
+        if not key or key in self.scenes or key == self.scene.identifier:
+            raise ValueError("a named scene needs a unique identifier")
+        if self.windows:
+            raise RuntimeError("register scenes before opening windows")
+        self.scenes[key] = scene
+
+    def mount_named(self, session, key):
+        if key in self.named:
+            raise RuntimeError("named window is already open")
+        return self._mount(session, self.scenes[key], key)
+
+    def _mount(self, session, scene, key):
         if session.surface in self.windows:
             raise RuntimeError("surface already has a window")
-        window = Window(self, session)
+        window = Window(self, session, scene, key)
         self.windows[session.surface] = window
+        if key:
+            self.named[key] = window
         session.window = window
-        return self.scene.setup(window)
+        return scene.setup(window)
 
     def run(self, host):
         """The executable selects its native host. The scene stays portable."""
@@ -140,9 +165,11 @@ class Task:
 
 
 class Window:
-    def __init__(self, application, session):
+    def __init__(self, application, session, scene, key):
         self.application = application
         self.session = session
+        self.scene = scene
+        self.key = key
         self.commands = {}
         self.pending = {}
         self.serial = 0
@@ -150,8 +177,8 @@ class Window:
         self.on_drop = None
         self.on_save = None
         self.on_close = None
-        self.title = application.scene.title
-        self.theme = application.scene.theme
+        self.title = scene.title
+        self.theme = scene.theme
 
     def command(self, item):
         self.session.check_open()
@@ -169,7 +196,7 @@ class Window:
 
     def describe(self, controls):
         self.session.check_open()
-        scene = self.application.scene
+        scene = self.scene
         rows = {}
         for key, row in controls.items():
             rows[str(row.node)] = {"key": key, "label": row.accessible,
@@ -194,6 +221,21 @@ class Window:
 
     def focus(self, key):
         return self._request("focus", key, None)
+
+    def open_scene(self, key, done=None):
+        """Focus the existing window or create it on a desktop host."""
+        if key not in self.application.scenes:
+            raise KeyError(key)
+        return self._request("openWindow", key, done)
+
+    def close_window(self, target=None):
+        """Address an instance by its lifetime handle, never by a reusable name."""
+        if target is None:
+            target = self
+        handle = target.session.surface
+        if self.application.windows.get(handle) is not target:
+            raise RuntimeError("window no longer belongs to this application")
+        return self._request("closeWindow", str(handle), None)
 
     def copy(self, text):
         return self._request("copy", text, None)
@@ -252,6 +294,10 @@ class Window:
     def retire(self):
         if self.application.windows.pop(self.session.surface, None) is None:
             return
+        if self.key and self.application.named.get(self.key) is self:
+            del self.application.named[self.key]
+        if self.application.focused is self:
+            self.application.focused = None
         for task in self.tasks:
             task.cancel()
         self.tasks.clear()

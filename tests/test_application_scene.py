@@ -105,6 +105,38 @@ def test_surface_requests_are_owned_consumed_once_and_cancelled_on_close():
     assert outputs == ["你好", None, "🌍"]
 
 
+def test_named_scene_reuses_identity_and_stale_window_cannot_close_a_replacement():
+    app = Application(Scene(lambda w: lambda: [], "Editor", identifier="editor"))
+    app.register(Scene(lambda w: lambda: [label("text", "Notes")], "Notes", identifier="note"))
+    with pytest.raises(ValueError, match="unique"):
+        app.register(Scene(lambda w: lambda: [], "Duplicate", identifier="note"))
+    app.command(Command("open", "Open notes", lambda w: w.open_scene("note"),
+                        keywords=["journal"]))
+    main = open_form(app, 1)
+    editor = app.windows[1]
+    assert main.event(1, -1, 5, "open")
+    payload = editor.describe(main.controls)
+    assert payload["commands"][0]["keywords"] == ["journal"]
+    assert payload["requests"][0]["text"] == "note"
+    assert payload["requests"][0]["op"] == "openWindow"
+    first = Form(2, lambda session: app.mount_named(session, "note"))
+    previous = app.named["note"]
+    assert previous.title == "Notes"
+    with pytest.raises(RuntimeError, match="already open"):
+        Form(3, lambda session: app.mount_named(session, "note"))
+    assert list(app.windows) == [1, 2]
+    first.close()
+    new = Form(4, lambda session: app.mount_named(session, "note"))
+    with pytest.raises(RuntimeError, match="no longer belongs"):
+        editor.close_window(previous)
+    assert app.named["note"] is app.windows[4]
+    editor.close_window(app.named["note"])
+    assert editor.describe(main.controls)["requests"][-1]["text"] == "4"
+    new.close()
+    main.close()
+    assert not app.windows and not app.named
+
+
 def test_background_completion_returns_to_ui_and_shutdown_cancels_pending_work():
     received = []
     app = Application(Scene(lambda w: lambda: [], "Workers"))

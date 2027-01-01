@@ -43,6 +43,15 @@ takes the current window. Set `toolbar=True`, `context=True` or
 `enabled=lambda w: ...` when relevant. A local id or shortcut shadows its
 global equivalent. Keep standard system bindings intact.
 
+The native command picker searches titles, menus, shortcuts and the
+optional list `keywords`. On Mac use Command-Shift-P. To keep a single
+inspector, register a second `Scene` with a distinct `identifier` through
+`app.register(scene)` before launch and call `window.open_scene(identifier)`.
+On Mac a repeat request focuses the same window. Use `app.named.get(identifier)`
+to find the current instance. A delayed close should target the original
+object through `window.close_window(target)`. Released instances are stale.
+Keep the equivalent phone workflow inside the current scene.
+
 - `window.focus(key)`, `window.copy(text)`, `window.paste(done)`.
 - `window.open_text(done)`, `window.save_text(text, done)`. A cancelled
   request passes `None`. Preserve empty text as a valid document.

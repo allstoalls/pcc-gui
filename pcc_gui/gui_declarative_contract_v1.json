@@ -53,7 +53,7 @@
       "symbol": "pcc_surface_present_v3",
       "config": "pcc_form_config_v2",
       "event_header_bytes": 64,
-      "kinds": {"mount": 0, "activate": 1, "edit": 2, "create": 3, "release": 4, "command": 5, "describe": 6, "complete": 7, "cancel": 8, "save": 9, "deliver": 10, "drop": 11, "last_close": 12, "reopen": 13},
+      "kinds": {"mount": 0, "activate": 1, "edit": 2, "create": 3, "release": 4, "command": 5, "describe": 6, "complete": 7, "cancel": 8, "save": 9, "deliver": 10, "drop": 11, "last_close": 12, "reopen": 13, "create_named": 14, "focus": 15, "blur": 16},
       "metadata": "Kind 6 copies the current scene as UTF-8 JSON without consuming a revision. Roles 8 to 11 require this metadata."
     },
     "text": "UTF-8 follows each row, padded with zero bytes to an 8-byte boundary. The length excludes padding.",

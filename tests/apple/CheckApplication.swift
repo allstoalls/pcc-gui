@@ -9,6 +9,29 @@ struct CheckApplication {
     static func main() {
         let app = NSApplication.shared
         app.setActivationPolicy(.accessory)
+        let choices = [
+            AppAction(id: "open", title: "Open", menu: "File", shortcut: "cmd+o",
+                      toolbar: true, context: false, enabled: true),
+            AppAction(id: "skip", title: "Archive", menu: "File", shortcut: "",
+                      toolbar: false, context: true, enabled: false),
+            AppAction(id: "notes", title: "Notes", menu: "Window", shortcut: "cmd+j",
+                      toolbar: false, context: false, enabled: true, keywords: ["Journal"]),
+        ]
+        var picker = Palette()
+        precondition(picker.current(choices) == "open")
+        picker.move(1, choices)
+        precondition(picker.current(choices) == "notes")
+        picker.move(1, choices)
+        precondition(picker.current(choices) == "open")
+        picker.move(-1, choices)
+        precondition(picker.current(choices) == "notes")
+        picker.query = "JOUR window"
+        precondition(picker.results(choices).map(\.id) == ["notes"])
+        picker.query = "Archive"
+        precondition(picker.current(picker.results(choices)) == nil)
+        picker.query = "no results"
+        precondition(picker.results(choices).isEmpty)
+        precondition(picker.clear() && !picker.clear())
         let key = "PCC-QA-" + UUID().uuidString
         defer {
             NSWindow.removeFrame(usingName: key + ".0")
@@ -38,6 +61,23 @@ struct CheckApplication {
         precondition(firstSlot == key + ".0")
         window.setContentSize(CGSize(width: 595, height: 413))
         let saved = window.frame
+        var created = 0
+        owner.makeScene = { name in
+            created += 1
+            let result = make("Named")
+            result.surface = Int64(100 + created)
+            result.restorationID = ""
+            return result
+        }
+        precondition(owner.routeWindow?("openWindow", "notes") == true)
+        precondition(owner.routeWindow?("openWindow", "notes") == true && created == 1)
+        precondition(owner.routeWindow?("closeWindow", "101") == true)
+        precondition(owner.routeWindow?("openWindow", "notes") == true && created == 2)
+        precondition(owner.routeWindow?("closeWindow", "101") == false)
+        precondition(owner.routeWindow?("closeWindow", "102") == true)
+        precondition(retired == 2)
+        retired = 0
+        window.makeKeyAndOrderFront(nil)
 
         var focus: Int64?
         var edits: [String] = []

@@ -17,8 +17,8 @@ SWIFT = ROOT / "pcc_gui" / "native" / "apple"
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"), reason="requires AppKit")
 def test_first_menu_key_scope_composition_and_reopen(tmp_path):
     binary = tmp_path / "check-application"
-    subprocess.run(["xcrun", "swiftc", "-parse-as-library", SWIFT / "AppleApplication.swift",
-                    SWIFT / "FormEditor.swift", ROOT / "tests/apple/CheckApplication.swift",
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", *sorted(SWIFT.glob("*.swift")),
+                    ROOT / "tests/apple/CheckApplication.swift",
                     "-o", binary], check=True, timeout=60)
     subprocess.run([binary], check=True, timeout=15)
 
