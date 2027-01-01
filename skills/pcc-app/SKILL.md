@@ -40,6 +40,9 @@ loading any native ABI module in the host interpreter.
   stable domain ids for rows. Apply edits in handlers, keeping render pure.
 - Provide one command per intention, reuse it across shortcuts and menus,
   and verify enabled state and keyboard focus after each transition.
+- Use field submission for committed text. Give disabled controls, file
+  targets and child panels explicit behavior. Exercise close and cancellation
+  while another window stays open.
 - Match the requested platforms. The current native scene entry targets
   Apple hosts. Android has a separate form receiver.
 - Treat missing compiler, library or native support as a failure at its

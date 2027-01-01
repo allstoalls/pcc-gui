@@ -73,8 +73,8 @@ class _Adapter:
             raise RuntimeError("cannot copy control text")
         if _role(row.node, row.role) != 0:
             raise RuntimeError("invalid role")
-        _click(row.node, 1 if row.role in (4, 5) or row.role >= 8 else 0)
-        _type(row.node, 1 if row.role == 3 else 0)
+        _click(row.node, 1 if row.enabled and (row.role in (4, 5) or row.role >= 8) else 0)
+        _type(row.node, 1 if row.enabled and row.role == 3 else 0)
 
     def order(self, root, nodes):
         count = len(nodes)
@@ -133,13 +133,26 @@ def receive(packet: c_ptr) -> int:
     try:
         handle = load_i64(packet, 0)
         kind = load_i64(packet, 24)
-        if kind == 14:
+        if kind == 20:
+            if handle not in _applications:
+                return -8
+            veto = _applications[handle].on_quit_request
+            return 1 if veto is not None and veto() is False else 0
+        if kind == 14 or kind == 19:
             size = load_i64(packet, 40)
             if handle not in _applications or size < 1 or size > 1048576 or ptr_is_null(load_ptr(packet, 32)):
                 return -8
             app = _applications[handle]
             key = _text(load_ptr(packet, 32), size)
-            if key not in app.scenes or key in app.named:
+            if key not in app.scenes:
+                return -8
+            if kind == 19:
+                parent = app.windows.get(load_i64(packet, 16))
+                if parent is None or key in parent.panels:
+                    return -8
+                store_i64(packet, 0, _open_form(lambda session: app.mount_panel(session, parent, key)))
+                return 0
+            if key in app.named:
                 return -8
             store_i64(packet, 0, _open_form(lambda session: app.mount_named(session, key)))
             return 0

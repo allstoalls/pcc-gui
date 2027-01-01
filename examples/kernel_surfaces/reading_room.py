@@ -12,7 +12,7 @@ def setup(window):
     books = session.signal(["A Room of One’s Own", "Invisible Cities", "The Left Hand of Darkness"])
     current = session.signal(books.value[0])
     draft = session.signal("")
-    status = session.signal("Drop a title here or type one below.")
+    status = session.signal("Type a title or drop text or files to add their names.")
 
     def edit(value):
         draft.value = value
@@ -25,6 +25,18 @@ def setup(window):
             current.value = title
             draft.value = ""
             status.value = "Added to your shelf"
+            window.announce("Selected " + title)
+
+    def add_files(event):
+        titles = list(books.value)
+        for item in event.files:
+            if item.name not in titles:
+                titles.append(item.name)
+        count = len(titles) - len(books.value)
+        books.value = titles
+        current.value = event.files[-1].name
+        status.value = "Added " + str(count) + (" file name" if count == 1 else " file names")
+        window.announce(status.value)
 
     def select(key):
         current.value = books.value[int(key)]
@@ -48,6 +60,10 @@ def setup(window):
         active.spawn(count, show_count)
 
     window.on_drop = insert
+    window.on_files = add_files
+    if sys.platform == "darwin":
+        window.command(Command("details", "Shelf details", lambda w: w.open_panel("details"),
+                               "cmd+i", "Window"))
     window.command(Command("new", "Add title", lambda w: insert(draft.value), "cmd+shift+a", toolbar=True,
                            enabled=lambda w: bool(draft.value.strip())))
     window.command(Command("paste", "Add from clipboard", lambda w: w.paste(insert),
@@ -70,13 +86,25 @@ def setup(window):
             caption("category", "ON YOUR SHELF"),
             heading("current", current.value or "Start your reading list"),
             label("size", str(len(titles)) + " titles   ·   Goal of 12"),
-            progress("goal", min(100, len(titles) * 100 // 12)),
-            field("title", draft.value, edit, "Book title"),
-            button("add", "Add to shelf", lambda: insert(draft.value)),
-            label("status", status.value),
+            progress("goal", min(100, len(titles) * 100 // 12)).accessibility(
+                "Reading goal", value=str(len(titles)) + " of 12 titles"),
+            field("title", draft.value, edit, "Book title", autofocus=sys.platform == "darwin",
+                  on_submit=insert).accessibility("Book title", "Press Return to add this title."),
+            button("add", "Add to shelf", lambda: insert(draft.value), enabled=bool(draft.value.strip())),
+            label("status", status.value).drop_files(add_files),
         ]
 
     return render
+
+
+def details(window):
+    owner = window.parent.title
+    return lambda: [
+        heading("heading", "Shelf details"),
+        label("owner", owner),
+        label("import", "Drop files to add their names. Import title reads the text of one file."),
+        button("close", "Close details", window.close_window, False),
+    ]
 
 
 def notebook(window):
@@ -102,6 +130,7 @@ def main():
     app.command(Command("find", "Focus title", lambda w: w.focus("title"), "cmd+f", toolbar=True,
                         enabled=lambda w: not w.key))
     if sys.platform == "darwin":
+        app.register(Scene(details, "Shelf details", (420, 325), "details"))
         app.register(Scene(notebook, "Reading notes", (455, 365), "notebook"))
         app.command(Command("notes", "Reading notes", lambda w: w.open_scene("notebook"),
                             "cmd+j", toolbar=True, keywords=["journal", "memo"]))

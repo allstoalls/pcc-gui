@@ -9,6 +9,8 @@ struct FormItem: Decodable, Identifiable {
 
 struct FormRowInfo: Decodable {
     let key, label: String
+    let hint, accessibilityValue: String?
+    let enabled, autofocus, submit, files: Bool?
     let selection: String?
     let columns: [String]
     let items: [FormItem]
@@ -27,6 +29,7 @@ struct FormScene: Decodable {
     let rows: [String: FormRowInfo]
     let requests: [FormRequest]
     let working, drop: Bool
+    let files, dragEvents, quitRequest: Bool?
 
     func validate(_ tree: MountedSurface) throws {
         let controls = tree.ordered.filter { $0.kind == 2 }
@@ -39,11 +42,13 @@ struct FormScene: Decodable {
         for request in requests {
             guard request.id > 0, (0...86400000).contains(request.delay),
                   ["focus", "copy", "paste", "confirm", "open", "save", "timer",
-                   "openWindow", "closeWindow"].contains(request.op)
+                   "openWindow", "openPanel", "closeWindow", "announce", "quit"].contains(request.op)
             else { throw MountError.malformed }
         }
+        guard rows.values.filter({ $0.autofocus == true }).count <= 1 else { throw MountError.malformed }
         for row in controls {
             guard let info = rows[String(row.id)], !info.key.isEmpty, (1...11).contains(row.role),
+                  row.role == 3 || (info.autofocus != true && info.submit != true),
                   (row.role == 10) == !info.columns.isEmpty,
                   row.role != 11 || row.id == controls.first?.id,
                   row.role >= 8 || info.items.isEmpty else { throw MountError.malformed }
@@ -95,14 +100,18 @@ struct FormServices: ViewModifier {
 
     private func begin(_ item: FormRequest) {
         switch item.op {
-        case "openWindow", "closeWindow":
+        case "openWindow", "openPanel", "closeWindow", "quit":
             finish(item.id, surface.windowAction(item.op, item.text) ? item.text : nil)
+        case "announce":
+            AccessibilityNotification.Announcement(item.text).post()
+            finish(item.id, "")
         case "open": open = true
         case "save": save = true
         case "confirm": confirm = true
         case "focus":
             focus = surface.tree.ordered.first {
                 $0.role == 3 && surface.scene?.rows[String($0.id)]?.key == item.text
+                    && surface.scene?.rows[String($0.id)]?.enabled != false
             }?.id
             finish(item.id, focus == nil ? nil : "")
         case "copy":
@@ -192,11 +201,6 @@ struct FormServices: ViewModifier {
                 Button("Cancel", role: .cancel) { if let item { finish(item.id, nil) } }
             }
             .alert(warning ?? "", isPresented: Binding(get: { warning != nil }, set: { _ in warning = nil })) {}
-            .dropDestination(for: String.self) { strings, _ in
-                guard surface.scene?.drop == true, let value = strings.first,
-                      value.utf8.count <= 1048576 else { return false }
-                surface.send(-1, 11, value)
-                return true
-            }
+            .modifier(FormDropTarget(surface: surface, node: -1))
     }
 }

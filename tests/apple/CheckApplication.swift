@@ -51,6 +51,7 @@ struct CheckApplication {
             return view
         }
         owner.firstWindow = make("Import")
+        owner.firstWindow?.surface = 10
         owner.makeWindow = { make("Other") }
         let delegate = AppleDelegate(owner)
         delegate.applicationDidFinishLaunching(Notification(name: NSApplication.didFinishLaunchingNotification))
@@ -82,7 +83,9 @@ struct CheckApplication {
         var focus: Int64?
         var edits: [String] = []
         let state = Binding<Int64?>(get: { focus }, set: { focus = $0 })
-        let first = FormEditor(id: 7, text: "", label: "Book", focus: state) { edits.append($0) }
+        var submits = [String]()
+        let first = FormEditor(id: 7, text: "", label: "Book", focus: state, hint: "Add a title",
+                               submit: { submits.append($0) }) { edits.append($0) }
         let second = FormEditor(id: 8, text: "", label: "Author", focus: state) { _ in }
         let host = NSHostingView(rootView: VStack { first; second }.padding())
         window.contentView = host
@@ -93,6 +96,7 @@ struct CheckApplication {
         }
         let inputs = fields(host)
         precondition(inputs.count == 2 && inputs[0].accessibilityLabel() == "Book")
+        precondition(inputs[0].accessibilityHelp() == "Add a title")
         window.recalculateKeyViewLoop()
         precondition(window.makeFirstResponder(inputs[0]))
         let editor = inputs[0].currentEditor() as! NSTextView
@@ -102,9 +106,14 @@ struct CheckApplication {
                              replacementRange: NSRange(location: NSNotFound, length: 0))
         observer.controlTextDidChange(note)
         precondition(editor.hasMarkedText() && edits.isEmpty)
+        let newline = #selector(NSResponder.insertNewline(_:))
+        precondition(!observer.control(inputs[0], textView: editor, doCommandBy: newline))
+        precondition(submits.isEmpty && edits.isEmpty)
         editor.insertText("你", replacementRange: editor.markedRange())
         observer.controlTextDidChange(note)
         precondition(!editor.hasMarkedText() && edits == ["你"])
+        precondition(observer.control(inputs[0], textView: editor, doCommandBy: newline))
+        precondition(submits == ["你"] && edits == ["你"])
         window.selectNextKeyView(nil)
         precondition(inputs[1].currentEditor() != nil && edits == ["你"],
                      "After Tab: \(String(describing: window.firstResponder)), \(inputs.map { $0.currentEditor() != nil }), \(edits)")
@@ -116,8 +125,30 @@ struct CheckApplication {
         precondition(extra.frameAutosaveName == key + ".1")
         delegate.windowDidBecomeKey(Notification(name: NSWindow.didBecomeKeyNotification, object: window))
         precondition(menu.item(withTitle: "Import") != nil)
+        var panels = 0, released = 0, savedPanel = false
+        owner.makePanel = { parent, name in
+            precondition(parent == 10 && name == "notes")
+            panels += 1
+            let panel = WindowContent(EmptyView()) {
+                precondition(retired == 1)
+                released += 1
+            }
+            panel.surface = 200
+            panel.permitClose = { savedPanel }
+            return panel
+        }
+        precondition(owner.openPanel?(99, "notes") == false)
+        precondition(owner.openPanel?(10, "notes") == true)
+        precondition(owner.openPanel?(10, "notes") == true && panels == 1)
+        precondition(window.childWindows?.count == 1)
+        precondition(!delegate.windowShouldClose(window))
+        savedPanel = true
+        precondition(delegate.windowShouldClose(window))
+        owner.permitQuit = { false }
+        precondition(owner.routeWindow?("quit", "") == false && retired == 0 && released == 0)
         extra.close()
-        window.close()
+        window.performClose(nil)
+        precondition(released == 1 && owner.openPanel?(10, "notes") == false)
         precondition(retired == 2 && menu.item(withTitle: "Import") == nil)
         _ = delegate.applicationShouldHandleReopen(app, hasVisibleWindows: false)
         let restored = app.windows.first { $0.title == key + "Other" && $0.isVisible }!

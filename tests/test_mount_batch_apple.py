@@ -1,6 +1,7 @@
 """Check the native consumer with bytes produced by the real kernel."""
 
 from pathlib import Path
+import os
 import shutil
 import subprocess
 import sys
@@ -11,6 +12,30 @@ from test_pcc_gui_kit_text_copy_host import load_kernel
 
 ROOT = Path(__file__).resolve().parents[1]
 SWIFT = ROOT / "pcc_gui" / "native" / "apple"
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin" or not os.getenv("PCC_READING_ROOM_ENGINE"),
+                    reason="set PCC_READING_ROOM_ENGINE to the compiled macOS Reading Room engine")
+def test_scene_callback_with_native_item_providers(tmp_path):
+    sys.path.insert(0, str(ROOT / "tools"))
+    try:
+        from package_apple import options, package
+    finally:
+        sys.path.pop(0)
+    host = tmp_path / "host"
+    host.mkdir()
+    for source in SWIFT.glob("*.swift"):
+        if source.name not in ("AppleApplication.swift", "MountBatch.swift", "FormWindow.swift"):
+            shutil.copy(source, host)
+    shutil.copy(ROOT / "tests/apple/CheckScene.swift", host)
+    bundle = tmp_path / "Check.app"
+    args = options("Reading Room check", "org.example.scene").parse_args([
+        "--engine", os.environ["PCC_READING_ROOM_ENGINE"], "--target", "mac", "--out", str(bundle)])
+    package(args, host=host, module="PCCSurface", callback="pcc_form_receive", entry=None)
+    result = subprocess.run([bundle / "Contents/MacOS/PCCSurface"], timeout=15, check=True,
+                            text=True, stdout=subprocess.PIPE)
+    assert "Reading Room scene and item providers passed" in result.stdout
 
 
 @pytest.mark.integration

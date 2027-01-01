@@ -88,6 +88,7 @@ class Application:
         self.focused = None
         self.on_last_window_closed = None
         self.on_reopen = None
+        self.on_quit_request = None
 
     def command(self, item):
         if self.windows:
@@ -111,12 +112,21 @@ class Application:
             raise RuntimeError("named window is already open")
         return self._mount(session, self.scenes[key], key)
 
-    def _mount(self, session, scene, key):
+    def mount_panel(self, session, parent, key):
+        if self.windows.get(parent.session.surface) is not parent:
+            raise RuntimeError("parent window is closed")
+        if key in parent.panels:
+            raise RuntimeError("panel is already open for this parent")
+        return self._mount(session, self.scenes[key], key, parent)
+
+    def _mount(self, session, scene, key, parent=None):
         if session.surface in self.windows:
             raise RuntimeError("surface already has a window")
-        window = Window(self, session, scene, key)
+        window = Window(self, session, scene, key, parent)
         self.windows[session.surface] = window
-        if key:
+        if parent is not None:
+            parent.panels[key] = window
+        elif key:
             self.named[key] = window
         session.window = window
         return scene.setup(window)
@@ -165,16 +175,20 @@ class Task:
 
 
 class Window:
-    def __init__(self, application, session, scene, key):
+    def __init__(self, application, session, scene, key, parent=None):
         self.application = application
         self.session = session
         self.scene = scene
         self.key = key
+        self.parent = parent
+        self.panels = {}
         self.commands = {}
         self.pending = {}
         self.serial = 0
         self.tasks = []
         self.on_drop = None
+        self.on_files = None
+        self.on_file_drag = None
         self.on_save = None
         self.on_close = None
         self.title = scene.title
@@ -200,12 +214,17 @@ class Window:
         rows = {}
         for key, row in controls.items():
             rows[str(row.node)] = {"key": key, "label": row.accessible,
+                                   "hint": row.hint, "accessibilityValue": row.accessible_value,
+                                   "enabled": row.enabled, "autofocus": row.autofocus,
+                                   "submit": row.on_submit is not None, "files": row.on_files is not None,
                                    "columns": row.columns, "items": row.items,
                                    "selection": row.selection}
         return {"title": self.title, "width": scene.width, "height": scene.height,
                 "identifier": scene.identifier, "theme": self.theme, "fontSize": scene.font_size,
                 "commands": [item.describe(self) for item in self.actions().values()],
                 "rows": rows, "drop": self.on_drop is not None,
+                "files": self.on_files is not None, "dragEvents": self.on_file_drag is not None,
+                "quitRequest": self.application.on_quit_request is not None,
                 "requests": [pair[0] for pair in self.pending.values()],
                 "working": bool(self.tasks)}
 
@@ -222,11 +241,26 @@ class Window:
     def focus(self, key):
         return self._request("focus", key, None)
 
+    def announce(self, message):
+        if not isinstance(message, str) or not message.strip():
+            raise ValueError("announcement needs text")
+        return self._request("announce", message, None)
+
     def open_scene(self, key, done=None):
         """Focus the existing window or create it on a desktop host."""
         if key not in self.application.scenes:
             raise KeyError(key)
         return self._request("openWindow", key, done)
+
+    def open_panel(self, key, done=None):
+        """Open one child per live parent and scene id on the desktop."""
+        if key not in self.application.scenes:
+            raise KeyError(key)
+        return self._request("openPanel", key, done)
+
+    def quit(self):
+        """Ask the desktop host to save and close every window."""
+        return self._request("quit", "", None)
 
     def close_window(self, target=None):
         """Address an instance by its lifetime handle, never by a reusable name."""
@@ -294,7 +328,18 @@ class Window:
     def retire(self):
         if self.application.windows.pop(self.session.surface, None) is None:
             return
-        if self.key and self.application.named.get(self.key) is self:
+        error = None
+        for panel in list(self.panels.values()):
+            try:
+                panel.session.close()
+            except BaseException as exc:
+                if error is None:
+                    error = exc
+        if self.parent is not None:
+            if self.parent.panels.get(self.key) is self:
+                del self.parent.panels[self.key]
+            self.parent = None
+        elif self.key and self.application.named.get(self.key) is self:
             del self.application.named[self.key]
         if self.application.focused is self:
             self.application.focused = None
@@ -305,3 +350,5 @@ class Window:
         self.commands.clear()
         if self.on_close is not None:
             self.on_close()
+        if error is not None:
+            raise error

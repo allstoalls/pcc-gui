@@ -1,6 +1,7 @@
 """Declarative controls for a single adaptive form on an engine surface."""
 
 from pcc_gui_session import AppSession
+from pcc_gui_drop import decode_file_drop
 
 
 class Control:
@@ -15,6 +16,26 @@ class Control:
         self.items = []
         self.choices = set()
         self.selection = None
+        self.enabled = True
+        self.hint = ""
+        self.accessible_value = ""
+        self.autofocus = False
+        self.on_submit = None
+        self.on_files = None
+
+    def accessibility(self, label, hint="", value=""):
+        if not all(isinstance(s, str) for s in (label, hint, value)) or not label.strip():
+            raise ValueError("accessibility needs a nonempty label and string hint and value")
+        self.accessible = label
+        self.hint = hint
+        self.accessible_value = value
+        return self
+
+    def drop_files(self, callback):
+        if not callable(callback):
+            raise TypeError("a file drop needs a callback")
+        self.on_files = callback
+        return self
 
 
 def heading(key, text):
@@ -25,13 +46,16 @@ def label(key, text):
     return Control(key, 2, text)
 
 
-def field(key, value, changed, accessible="Text input"):
+def field(key, value, changed, accessible="Text input", *, enabled=True, autofocus=False, on_submit=None):
     row = Control(key, 3, value, changed)
     row.accessible = accessible
+    row.enabled = enabled
+    row.autofocus = autofocus
+    row.on_submit = on_submit
     return row
 
 
-def collection(key, title, items, selected, *, columns=(), layout="list", selection=None):
+def collection(key, title, items, selected, *, columns=(), layout="list", selection=None, enabled=True):
     """Ordered (id, depth, cells) records. Only a tree may contain child rows."""
     roles = {"list": 8, "tree": 9, "table": 10, "sidebar": 11}
     if layout not in roles or (layout == "table") != bool(columns):
@@ -39,6 +63,7 @@ def collection(key, title, items, selected, *, columns=(), layout="list", select
     if not all(isinstance(name, str) and name for name in columns):
         raise ValueError("table headings must be nonempty strings")
     row = Control(key, roles[layout], title, selected)
+    row.enabled = enabled
     row.columns = list(columns)
     previous = -1
     for name, depth, cells in items:
@@ -59,8 +84,10 @@ def collection(key, title, items, selected, *, columns=(), layout="list", select
     return row
 
 
-def button(key, text, clicked, primary=True):
-    return Control(key, 4 if primary else 5, text, clicked)
+def button(key, text, clicked, primary=True, *, enabled=True):
+    row = Control(key, 4 if primary else 5, text, clicked)
+    row.enabled = enabled
+    return row
 
 
 def progress(key, percent):
@@ -94,6 +121,7 @@ class Form:
     def describe(self):
         rows = self.render()
         keys = set()
+        initial = False
         for row in rows:
             if not isinstance(row.key, str) or not row.key or row.key in keys:
                 raise ValueError("controls require unique nonempty string keys")
@@ -101,6 +129,17 @@ class Form:
                 raise ValueError("invalid control role or text")
             if row.role >= 8 and self.session.window is None:
                 raise ValueError("collections require an Application scene")
+            if type(row.enabled) is not bool or type(row.autofocus) is not bool:
+                raise TypeError("enabled and autofocus must be booleans")
+            if row.on_submit is not None and (row.role != 3 or not callable(row.on_submit)):
+                raise TypeError("on_submit needs a field callback")
+            if row.autofocus:
+                if row.role != 3 or initial:
+                    raise ValueError("autofocus must identify at most one field")
+                initial = True
+            if self.session.window is None and (not row.enabled or row.autofocus or row.on_files is not None
+                                                or row.on_submit is not None or row.hint or row.accessible_value):
+                raise ValueError("interactive control options require an Application scene")
             if row.role == 11 and keys:
                 raise ValueError("a sidebar must be the first control")
             keys.add(row.key)
@@ -112,11 +151,15 @@ class Form:
             return False
         if kind == 0:
             return self.revision == 0 and node == -1
+        if kind in (17, 18, 21):
+            return self._scene_event(node, kind, value)
         if kind >= 5 and self.session.window is not None:
             return self.session.window.event(node, kind, value)
         for row in self.controls.values():
             if row.node != node:
                 continue
+            if not row.enabled:
+                return False
             if kind == 1 and row.role in (4, 5):
                 self.session.dispatch(row.action)
                 return True
@@ -127,6 +170,37 @@ class Form:
                 self.session.dispatch(row.action, value)
                 return True
         return False
+
+    def _scene_event(self, node, kind, value):
+        window = self.session.window
+        if window is None:
+            return False
+        target = None
+        if node != -1:
+            for control in self.controls.values():
+                if control.node == node:
+                    target = control
+                    break
+            if target is None or not target.enabled:
+                return False
+        if kind == 21:
+            if target is None or target.role != 3 or target.on_submit is None:
+                return False
+            self.session.dispatch(target.on_submit, value)
+            return True
+        receive = target.on_files if target is not None else window.on_files
+        if receive is None:
+            return False
+        if kind == 18:
+            if window.on_file_drag is None or value not in ("enter", "leave"):
+                return False
+            self.session.dispatch(window.on_file_drag, target.key if target is not None else None, value)
+            return True
+        drop = decode_file_drop(value)
+        if drop is None:
+            return False
+        self.session.dispatch(receive, drop)
+        return True
 
     def reconcile(self, adapter):
         if not self.dirty:
@@ -143,7 +217,7 @@ class Form:
             old = self.controls.get(row.key)
             if old is not None and old.role == row.role:
                 row.node = old.node
-                if row.text != old.text:
+                if row.text != old.text or row.enabled != old.enabled:
                     adapter.update(row)
             else:
                 row.node = adapter.create(self.root)

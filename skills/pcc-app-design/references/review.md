@@ -8,11 +8,13 @@ representative content and the intended input methods.
 | First launch | The primary action and menu commands work before the first edit. Check an empty project and one with saved content. |
 | Compact phone | Test narrow portrait, long translated labels, larger text and the keyboard. The main action and back navigation remain reachable. |
 | Wide window | Resize and move the divider. Keep the selection visible. Open a second window, switch focus and invoke a shortcut. Only the intended window changes. |
-| Text | Type, compose Chinese text, delete, select, paste emoji and undo. Composition must not be overwritten by an echoed render. |
+| Text | Use the system Pinyin input method. Change a candidate, cancel once, then commit. The candidate keystroke must not submit the form. Press Return separately and check one submission. |
+| File drop | Drag two files from Finder and text from another app. Verify order, target, hover exit and cancellation. Check unsupported items and closing a window during delivery. |
+| Panel | Open the same panel twice in one document and once in another. Veto a close, allow it, then verify only the first document and its panel retired. |
 | Command | Check menu, shortcut and toolbar entry points. Disabled commands stay disabled. Dialog cancellation returns to the previous focus. |
 | File | Import a UTF-8 document. Cancel once. Export to a fresh file and read it back. A failed save preserves the draft. |
 | Background work | Start, cancel, start again and close while busy. A late result cannot modify another request or a reopened window. |
-| Accessibility | Check keyboard order in both directions, visible focus, headings, labels, progress and selected states. Review screen-reader announcements separately. |
+| Accessibility | Check keyboard order in both directions and visible focus. With VoiceOver, listen for headings, labels, hints, progress, disabled and selected states, and one announcement per action. Record speech separately from accessibility tree inspection. |
 | Termination | Close one window and then the last. Check reopen under the chosen policy. Quit while an operation is active and verify actual process termination. |
 
 A useful finding includes the input sequence, the expected state, what

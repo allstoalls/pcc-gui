@@ -33,7 +33,12 @@ int32_t pcc_surface_present_v2(const struct pcc_form_config_v2 *);
  * permission to close (0 permits, 1 vetoes). Kinds 12/13 notify the
  * original application of last close and reopen. Kind 14 requests a
  * new instance of a named scene by UTF-8 id. Kinds 15 and 16 report
- * gaining and losing keyboard focus for a live surface. Collection roles
+ * gaining and losing keyboard focus for a live surface. Kind 17 delivers
+ * a JSON batch of local file URLs and kind 18 reports enter/leave. The
+ * target node is -1 for the whole window. Kind 19 opens a registered
+ * panel using node as its parent surface, kind 20 asks the application
+ * about quitting (zero permits), and kind 21 submits committed field text.
+ * Kinds 17, 18 and 21 return mount batches. Collection roles
  * 8..11 use kind 1 with the selected item's UTF-8 id. */
 int32_t pcc_surface_present_v3(const struct pcc_form_config_v2 *);
 #ifdef __cplusplus

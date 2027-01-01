@@ -7,6 +7,8 @@ struct FormEditor {
     let text: String
     let label: String
     @Binding var focus: Int64?
+    var hint = ""
+    var submit: ((String) -> Void)? = nil
     let changed: (String) -> Void
 
     @MainActor
@@ -62,7 +64,14 @@ private final class FormTextField: NSTextField, AppleFieldTraversal {
 
 extension FormEditor.Coordinator: NSTextFieldDelegate {
     func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
-        guard !textView.hasMarkedText(), let field = control as? AppleFieldTraversal else { return false }
+        guard control.isEnabled, !textView.hasMarkedText() else { return false }
+        if selector == #selector(NSResponder.insertNewline(_:)), let submit = parent.submit {
+            let value = textView.string
+            commit(value)
+            submit(value)
+            return true
+        }
+        guard let field = control as? AppleFieldTraversal else { return false }
         if selector == #selector(NSResponder.insertTab(_:)) { return field.moveFocus(1) }
         if selector == #selector(NSResponder.insertBacktab(_:)) { return field.moveFocus(-1) }
         return false
@@ -93,14 +102,16 @@ extension FormEditor: NSViewRepresentable {
 
     func updateNSView(_ field: NSTextField, context: Context) {
         context.coordinator.synchronize(self)
+        field.isEnabled = context.environment.isEnabled
         field.setAccessibilityLabel(label)
+        field.setAccessibilityHelp(hint.isEmpty ? nil : hint)
         field.placeholderString = label
         if field.stringValue != text, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
             field.stringValue = text
         }
         if focus == id && field.currentEditor() == nil {
             DispatchQueue.main.async { [weak field] in
-                guard let field, focus == id else { return }
+                guard let field, field.isEnabled, focus == id else { return }
                 field.window?.makeFirstResponder(field)
             }
         }
@@ -115,6 +126,10 @@ extension FormEditor.Coordinator: UITextFieldDelegate {
     func textFieldDidBeginEditing(_ field: UITextField) { editing(true) }
     func textFieldDidEndEditing(_ field: UITextField) { edit(field); editing(false) }
     func textFieldShouldReturn(_ field: UITextField) -> Bool {
+        guard field.isEnabled, field.markedTextRange == nil else { return false }
+        let value = field.text ?? ""
+        commit(value)
+        parent.submit?(value)
         field.resignFirstResponder()
         return true
     }
@@ -133,12 +148,14 @@ extension FormEditor: UIViewRepresentable {
 
     func updateUIView(_ field: UITextField, context: Context) {
         context.coordinator.synchronize(self)
+        field.isEnabled = context.environment.isEnabled
         field.placeholder = label
         field.accessibilityLabel = label
+        field.accessibilityHint = hint.isEmpty ? nil : hint
         if field.markedTextRange == nil && field.text != text { field.text = text }
         if focus == id && !field.isFirstResponder {
             DispatchQueue.main.async { [weak field] in
-                if focus == id { field?.becomeFirstResponder() }
+                if focus == id, field?.isEnabled == true { field?.becomeFirstResponder() }
             }
         }
     }

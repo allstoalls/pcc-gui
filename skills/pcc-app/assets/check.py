@@ -24,13 +24,18 @@ def main():
             return next(entry for entry in first.staged if entry.key == key)
 
         assert row("empty").text
+        assert not row("add").enabled
         assert not first.event(0, -1, 5, "add")
         first.session.dispatch(row("draft").action, "  读书  ")
+        assert row("add").enabled
         assert first.event(0, -1, 5, "add")
         assert row("tasks").items[0]["cells"] == ["读书"]
         assert row("progress").text == "0"
         first.session.dispatch(row("tasks").action, "task-1")
         assert row("progress").text == "100"
+        assert row("progress").accessible_value == "1 of 1"
+        first.session.dispatch(row("draft").on_submit, "Write")
+        assert row("tasks").items[1]["cells"] == ["Write"] and not row("add").enabled
         assert any(entry.key == "empty" for entry in second.staged)
     finally:
         first.close()

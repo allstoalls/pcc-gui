@@ -54,6 +54,7 @@ struct FormCollection: View {
         })
         VStack(alignment: .leading, spacing: 5) {
             Text(row.text).font(.headline).accessibilityAddTraits(.isHeader)
+                .modifier(FormAccessibility(info: info, text: row.text))
             if row.role == 10 {
                 ScrollView(.horizontal) {
                     Grid(alignment: .leading, horizontalSpacing: 22, verticalSpacing: 12) {

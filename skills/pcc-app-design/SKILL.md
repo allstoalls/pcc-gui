@@ -30,6 +30,10 @@ phone, keep one primary pane visible. Keep a clear path back to its list.
 Show the selected item and preserve the draft when the keyboard appears.
 Use progressive disclosure for secondary actions.
 
+Keep document-specific panels attached to their window. Reuse a global
+window for shared tools. Mark valid file targets on hover and provide a
+keyboard alternative. Match disabled actions across commands and controls.
+
 Prefer native controls, semantic colors, readable type and platform focus
 indicators. Use the user's supplied assets where appropriate. Give icon
 actions accessible names. Where the current PCC primitive is insufficient,

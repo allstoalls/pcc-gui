@@ -53,7 +53,11 @@
       "symbol": "pcc_surface_present_v3",
       "config": "pcc_form_config_v2",
       "event_header_bytes": 64,
-      "kinds": {"mount": 0, "activate": 1, "edit": 2, "create": 3, "release": 4, "command": 5, "describe": 6, "complete": 7, "cancel": 8, "save": 9, "deliver": 10, "drop": 11, "last_close": 12, "reopen": 13, "create_named": 14, "focus": 15, "blur": 16},
+      "kinds": {"mount": 0, "activate": 1, "edit": 2, "create": 3, "release": 4, "command": 5, "describe": 6, "complete": 7, "cancel": 8, "save": 9, "deliver": 10, "drop": 11, "last_close": 12, "reopen": 13, "create_named": 14, "focus": 15, "blur": 16, "file_drop": 17, "file_drag": 18, "create_panel": 19, "quit_request": 20, "submit": 21},
+      "file_drop": "One UTF-8 JSON object containing files (1 to 128 records with uri, name and mime), x, y in target points and modifiers. Local file URLs only. The node is -1 for the window or a live enabled control. No file contents are read.",
+      "file_drag": "Optional enter and leave values. No URL payload on hover.",
+      "create_panel": "The initial surface identifies the application. Node identifies an open parent surface. Return the new surface in the first word.",
+      "control_attributes": ["enabled", "autofocus", "submit", "label", "hint", "accessibilityValue", "files"],
       "metadata": "Kind 6 copies the current scene as UTF-8 JSON without consuming a revision. Roles 8 to 11 require this metadata."
     },
     "text": "UTF-8 follows each row, padded with zero bytes to an 8-byte boundary. The length excludes padding.",

@@ -46,7 +46,8 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
             content.showCommands = { view.palette = true }
             content.focusChanged = { active in _ = request(id, active ? 15 : 16) }
             view.windowAction = { [weak owner] operation, value in
-                owner?.routeWindow?(operation, value) ?? false
+                if operation == "openPanel" { return owner?.openPanel?(id, value) ?? false }
+                return owner?.routeWindow?(operation, value) ?? false
             }
         }
         content.invoke = { view.send(-1, 5, $0) }
@@ -68,14 +69,19 @@ private func runForm(_ config: UnsafeRawPointer, flags: Int64, application: Bool
         return make(view, id, owner)
     }
     if application {
-        app.makeScene = { [weak app] name in
-            guard let app else { return nil }
-            var fields: [Int64] = [handle, 0, -1, 14, 0, Int64(name.utf8.count), 0, 0]
+        func createScene(_ owner: AppleApplication?, _ name: String, _ parent: Int64) -> WindowContent? {
+            guard let owner else { return nil }
+            var fields: [Int64] = [handle, 0, parent, parent < 0 ? 14 : 19, 0, Int64(name.utf8.count), 0, 0]
             let code = name.utf8CString.withUnsafeBytes { bytes in
                 fields[4] = Int64(Int(bitPattern: bytes.baseAddress!))
                 return fields.withUnsafeMutableBytes { callback($0.baseAddress!) }
             }
-            return code == 0 ? open(fields[0], app) : nil
+            return code == 0 ? open(fields[0], owner) : nil
+        }
+        app.makeScene = { [weak app] name in createScene(app, name, -1) }
+        app.makePanel = { [weak app] parent, name in createScene(app, name, parent) }
+        if surface.scene?.quitRequest == true {
+            app.permitQuit = { request(handle, 20) >= 0 }
         }
         app.lastWindowClosed = { _ = request(handle, 12) }
         app.reopened = { _ = request(handle, 13) }

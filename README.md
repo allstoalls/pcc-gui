@@ -165,11 +165,25 @@ notes. Press Command-J twice to focus the same notes window. The app's
 uses that instance's surface handle, so a delayed request cannot close a
 new window with the same name. `app.focused` follows the Mac key window.
 
+Command-I opens Shelf details. With `window.open_panel("details")`, each
+document owns one instance. A panel can inspect `window.parent` and veto
+the parent's close via `on_save`. The host releases children first.
+Set `app.on_quit_request` before launch to veto a Mac quit by returning
+`False`. Both `window.quit()` and Command-Q follow this path.
+
 Use `collection` with stable ids and a list, tree, table or leading sidebar.
 Provide a field label for assistive technology. A scene accepts a system,
 light or dark theme and a base font size. File selection and text drops
 accept UTF-8 text up to 1 MiB. A cancelled request delivers `None`.
 The serialized scene and each mount batch must also fit within 1 MiB.
+
+Application controls support `enabled` and `.accessibility(label, hint, value)`.
+Choose at most one `autofocus=True` field. A field's `on_submit(text)`
+receives committed text on Return. Call `window.announce(message)` for an
+important state change. A file drop sends metadata to `window.on_files` or
+the target's `.drop_files(handler)`. Reading Room adds file names to the
+shelf without reading the files. See the [framework comparison and manual
+checks](docs/app-framework.md) for coverage and limitations.
 
 `window.spawn(work, done, failed)` gives a worker a cancellation event.
 Capture the input before submitting it. Only the completion callbacks may

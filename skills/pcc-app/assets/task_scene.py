@@ -13,12 +13,13 @@ def setup(window):
     def edit(text):
         draft.value = text
 
-    def add():
-        title = draft.value.strip()
+    def add(value=None):
+        title = (draft.value if value is None else value).strip()
         if title:
             key = "task-" + str(len(tasks.value) + 1)
             tasks.value = tasks.value + [(key, title, False)]
             draft.value = ""
+            window.announce("Task added")
         window.focus("draft")
 
     def toggle(selected):
@@ -34,12 +35,14 @@ def setup(window):
         controls = [
             caption("section", "TODAY"),
             heading("title", TITLE),
-            field("draft", draft.value, edit, "New task"),
-            button("add", "Add task", add),
+            field("draft", draft.value, edit, "New task", on_submit=add).accessibility(
+                "New task", "Press Return to add this task."),
+            button("add", "Add task", add, enabled=bool(draft.value.strip())),
         ]
         if entries:
             rows = [(key, 0, [("Done · " if done else "") + text]) for key, text, done in entries]
-            controls.append(progress("progress", completed * 100 // len(entries)))
+            controls.append(progress("progress", completed * 100 // len(entries)).accessibility(
+                "Tasks completed", value=str(completed) + " of " + str(len(entries))))
             controls.append(collection("tasks", str(completed) + " of " + str(len(entries)) + " done",
                                        rows, toggle))
         else:

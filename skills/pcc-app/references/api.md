@@ -35,6 +35,13 @@ list and tree. Start trees at depth 0 and increase at most one level at a
 time. Supply column headings with `columns=[...]` for a table and match
 each row's cell count. Set `selection` to an existing row id or `None`.
 
+In an application scene, pass an `enabled` boolean to fields, buttons
+and collections. Derive it from the same state as the related command.
+Set `autofocus=True` on at most one field. Use `on_submit=handle_text`
+for Return after composition. Give controls a spoken name with
+`.accessibility(label, hint="", value="")`. Editable fields keep their
+native value. Use `window.announce(message)` for a completed action.
+
 ## Commands and services
 
 Register `Command(name, title, callback, shortcut, menu)` using
@@ -50,6 +57,10 @@ inspector, register a second `Scene` with a distinct `identifier` through
 On Mac a repeat request focuses the same window. Use `app.named.get(identifier)`
 to find the current instance. A delayed close should target the original
 object through `window.close_window(target)`. Released instances are stale.
+For one panel per document, call `window.open_panel(identifier)`. A panel
+can inspect `window.parent`. It closes with its parent and can veto the
+close through `on_save`. On Mac, `window.quit()` requests normal shutdown.
+Set `app.on_quit_request` before launch to veto it by returning `False`.
 Keep the equivalent phone workflow inside the current scene.
 
 - `window.focus(key)`, `window.copy(text)`, `window.paste(done)`.
@@ -58,6 +69,13 @@ Keep the equivalent phone workflow inside the current scene.
 - `window.confirm(question, done)` returns "yes" to the callback on approval.
 - `window.on_drop = handler` receives text. `window.on_save` may return
   `False` to veto a Mac close. `window.on_close` releases owned resources.
+- `window.on_files = handler` receives a batch of up to 128 local URLs.
+  Use `control.drop_files(handler)` for one target. Read `event.files`
+  in order. Each item has `uri`, `name` and a best-effort `mime_type`.
+  The event includes `x`, `y` in target points and `modifiers`. Treat names
+  as data. Access to file contents is a separate operation. Optional
+  `window.on_file_drag(key, phase)` reports enter/leave with a control
+  key or `None` for the window. Keep hovering free of data mutations.
 - `window.after(ms, done)` returns a token. Cancel with `window.cancel(token)`.
   A delivered timer calls `done("")`.
 - `window.spawn(work, done, failed)` calls `work(cancelled)` on a worker.

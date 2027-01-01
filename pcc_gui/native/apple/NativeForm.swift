@@ -18,7 +18,31 @@ final class FormSurface: ObservableObject {
     var windowAction: (String, String) -> Bool = { _, _ in false }
     var changedScene: (FormScene) -> Void = { _ in }
 
-    func retire() { closed = true; changedScene = { _ in } }
+    private var dropTicket: UInt64 = 0
+    private var dropProgress: Progress?
+
+    func beginDrop() -> UInt64 {
+        dropTicket &+= 1
+        dropProgress?.cancel()
+        dropProgress = nil
+        return dropTicket
+    }
+
+    func ownsDrop(_ ticket: UInt64) -> Bool {
+        !closed && error == nil && ticket == dropTicket
+    }
+
+    func trackDrop(_ progress: Progress, _ ticket: UInt64) {
+        if ownsDrop(ticket) { dropProgress = progress }
+        else { progress.cancel() }
+    }
+
+    func retire() {
+        closed = true
+        _ = beginDrop()
+        changedScene = { _ in }
+        windowAction = { _, _ in false }
+    }
 
     init(handle: Int64, dispatch: @escaping FormDispatch, application: Bool = false) {
         self.handle = handle
@@ -50,7 +74,7 @@ final class FormSurface: ObservableObject {
             return dispatch(packet)
         }
         let size = packet.load(fromByteOffset: 56, as: Int64.self)
-        if status == -5 && [5, 7, 8, 11].contains(kind) { return }
+        if status == -5 && [1, 2, 5, 7, 8, 11, 17, 18, 21].contains(kind) { return }
         guard status == 0, size >= 48, size <= capacity else {
             error = "Surface event failed (\(status))."
             return
@@ -107,14 +131,23 @@ struct NativeForm: View {
         #endif
     }
 
-    @ViewBuilder private func control(_ row: MountRow) -> some View {
+    private func control(_ row: MountRow) -> some View {
         let info = surface.scene?.rows[String(row.id)]
+        return content(row, info)
+            .disabled(info?.enabled == false)
+            .modifier(FormDropTarget(surface: surface, node: row.id))
+    }
+
+    @ViewBuilder private func content(_ row: MountRow, _ info: FormRowInfo?) -> some View {
         switch row.role {
         case 1:
             Text(row.text).font(.system(.largeTitle, design: .rounded).bold()).accessibilityAddTraits(.isHeader)
+                .modifier(FormAccessibility(info: info, text: row.text))
         case 3:
             FormEditor(id: row.id, text: row.text, label: info?.label ?? "Text input",
-                       focus: $focus, changed: { surface.send(row.id, 2, $0) })
+                       focus: $focus, hint: info?.hint ?? "",
+                       submit: info?.submit == true ? { surface.send(row.id, 21, $0) } : nil,
+                       changed: { surface.send(row.id, 2, $0) })
                 .frame(minHeight: 24).padding(12)
                 .background(Color.secondary.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(
@@ -124,17 +157,19 @@ struct NativeForm: View {
                 .frame(maxWidth: .infinity, minHeight: 44)
                 .buttonStyle(.borderedProminent).controlSize(.large)
                 .keyboardShortcut(.defaultAction)
-                .accessibilityLabel(Text(row.text))
+                .modifier(FormAccessibility(info: info, text: row.text))
         case 5:
             Button(row.text) { surface.send(row.id, 1) }
                 .frame(maxWidth: .infinity, minHeight: 36)
-                .buttonStyle(.bordered).controlSize(.large).accessibilityLabel(Text(row.text))
+                .buttonStyle(.bordered).controlSize(.large)
+                .modifier(FormAccessibility(info: info, text: row.text))
         case 6:
             ProgressView(value: min(100, max(0, Double(row.text) ?? 0)), total: 100)
                 .controlSize(.large).padding(.bottom, 14)
-                .accessibilityLabel("Progress").accessibilityValue(row.text + "%")
+                .modifier(FormAccessibility(info: info, text: "Progress", value: row.text + "%"))
         case 7:
             Text(row.text).font(.caption.weight(.bold)).tracking(2).foregroundStyle(.tint)
+                .modifier(FormAccessibility(info: info, text: row.text))
         case 8...11:
             if let info {
                 FormCollection(row: row, info: info) {
@@ -144,6 +179,7 @@ struct NativeForm: View {
             }
         default:
             Text(row.text).fontWeight(.medium).draggable(row.text)
+                .modifier(FormAccessibility(info: info, text: row.text))
         }
     }
 
@@ -193,11 +229,22 @@ struct NativeForm: View {
         .font(.custom("Helvetica Neue", size: CGFloat(surface.scene?.fontSize ?? 16), relativeTo: .body))
         .preferredColorScheme(theme == "dark" ? .dark : (theme == "light" ? .light : nil))
         .modifier(FormServices(surface: surface, focus: $focus))
+        .onAppear {
+            if focus == nil {
+                focus = visible.first { row in
+                    let info = surface.scene?.rows[String(row.id)]
+                    return row.role == 3 && info?.autofocus == true && info?.enabled != false
+                }?.id
+            }
+        }
+        .onChange(of: surface.tree.revision) { _, _ in
+            if let id = focus, !canFocus(id) { focus = nil }
+        }
         .onChange(of: surface.palette) { _, shown in
             if shown { restoreFocus = focus }
         }
         .sheet(isPresented: $surface.palette, onDismiss: {
-            if let id = restoreFocus, surface.tree.rows[id]?.role == 3 { focus = id }
+            if let id = restoreFocus, canFocus(id) { focus = id }
             restoreFocus = nil
             if let command = surface.pendingCommand {
                 surface.pendingCommand = nil
@@ -206,5 +253,24 @@ struct NativeForm: View {
         }) {
             CommandPicker(surface: surface)
         }
+    }
+
+    private func canFocus(_ id: Int64) -> Bool {
+        visible.contains { $0.id == id && $0.role == 3 }
+            && surface.scene?.rows[String(id)]?.enabled != false
+    }
+}
+
+struct FormAccessibility: ViewModifier {
+    let info: FormRowInfo?
+    let text: String
+    var value = ""
+
+    func body(content: Content) -> some View {
+        let label = info?.label ?? ""
+        let spoken = info?.accessibilityValue ?? ""
+        return content.accessibilityLabel(Text(label.isEmpty ? text : label))
+            .accessibilityHint(Text(info?.hint ?? ""))
+            .accessibilityValue(Text(spoken.isEmpty ? value : spoken))
     }
 }

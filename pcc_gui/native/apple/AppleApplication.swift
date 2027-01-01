@@ -43,6 +43,9 @@ final class AppleApplication {
     var makeWindow: (() -> WindowContent?)?
     var makeScene: ((String) -> WindowContent?)?
     var routeWindow: ((String, String) -> Bool)?
+    var makePanel: ((Int64, String) -> WindowContent?)?
+    var openPanel: ((Int64, String) -> Bool)?
+    var permitQuit: () -> Bool = { true }
     var quitMode: QuitMode = .lastWindow
     var lastWindowClosed: () -> Void = {}
     var reopened: () -> Void = {}
@@ -165,6 +168,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         owner.routeWindow = { [weak self] operation, value in
             self?.route(operation, value) ?? false
         }
+        owner.openPanel = { [weak self] parent, name in
+            self?.presentPanel(parent, name) ?? false
+        }
         let menu = NSMenu()
         func section(_ title: String) -> NSMenu {
             let item = menu.addItem(withTitle: title, action: nil, keyEquivalent: "")
@@ -199,7 +205,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
     }
 
-    private func show(_ content: WindowContent) {
+    private func show(_ content: WindowContent, parent: NSWindow? = nil) {
         let window = AppleWindow(contentViewController: NSHostingController(rootView: content.view))
         window.title = content.title.isEmpty ? title : content.title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
@@ -229,6 +235,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         }
         // During cold launch AppKit can post the key notification before
         // keyWindow points to this window. Install the initial commands now.
+        parent?.addChildWindow(window, ordered: .above)
         updateMenu(content.commands)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
@@ -251,10 +258,33 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         windows[ObjectIdentifier(window)]?.1.focusChanged(false)
     }
 
+    private func presentPanel(_ surface: Int64, _ name: String) -> Bool {
+        guard !quitting, !owner.finished, !name.isEmpty,
+              let parent = windows.values.first(where: { $0.1.surface == surface })?.0,
+              parent.attachedSheet == nil else { return false }
+        if let existing = children(of: parent).first(where: { $0.1.sceneID == name }) {
+            existing.0.deminiaturize(nil)
+            existing.0.makeKeyAndOrderFront(nil)
+            return true
+        }
+        guard let content = owner.makePanel?(surface, name) else { return false }
+        content.sceneID = name
+        show(content, parent: parent)
+        return true
+    }
+
+    private func children(of parent: NSWindow) -> [(NSWindow, WindowContent)] {
+        (parent.childWindows ?? []).compactMap { windows[ObjectIdentifier($0)] }
+    }
+
     private func route(_ operation: String, _ value: String) -> Bool {
         guard !quitting, !owner.finished else { return false }
+        if operation == "quit" {
+            quit(nil)
+            return quitting
+        }
         if operation == "openWindow", !value.isEmpty {
-            if let (existing, _) = windows.values.first(where: { $0.1.sceneID == value }) {
+            if let (existing, _) = windows.values.first(where: { $0.0.parent == nil && $0.1.sceneID == value }) {
                 existing.deminiaturize(nil)
                 existing.makeKeyAndOrderFront(nil)
                 return true
@@ -355,23 +385,35 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
 
     private func closeAll() {
         quitting = true
-        for (window, _) in Array(windows.values) {
+        for (window, _) in Array(windows.values) where window.parent == nil && windows[ObjectIdentifier(window)] != nil {
             if let sheet = window.attachedSheet { window.endSheet(sheet, returnCode: .cancel) }
             window.close()
         }
     }
 
     private func canQuit() -> Bool {
-        owner.permitClose() && windows.values.allSatisfy { $0.1.permitClose() }
+        owner.permitQuit() && owner.permitClose() && windows.values.allSatisfy { $0.1.permitClose() }
     }
 
     func windowShouldClose(_ sender: NSWindow) -> Bool {
-        owner.permitClose() && (windows[ObjectIdentifier(sender)]?.1.permitClose() ?? true)
+        owner.permitClose() && canCloseFamily(sender)
+    }
+
+    private func canCloseFamily(_ window: NSWindow) -> Bool {
+        guard let content = windows[ObjectIdentifier(window)]?.1 else { return true }
+        return window.attachedSheet == nil && children(of: window).allSatisfy { canCloseFamily($0.0) }
+            && content.permitClose()
     }
     func windowWillClose(_ note: Notification) {
-        guard let window = note.object as? NSWindow,
-              let (_, content) = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
+        guard let window = note.object as? NSWindow, windows[ObjectIdentifier(window)] != nil else { return }
         window.delegate = nil
+        // Keep the parent addressable until every child has released its session.
+        for (child, _) in children(of: window) {
+            if let sheet = child.attachedSheet { child.endSheet(sheet, returnCode: .cancel) }
+            child.close()
+        }
+        window.parent?.removeChildWindow(window)
+        guard let (_, content) = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
         if !window.frameAutosaveName.isEmpty {
             window.saveFrame(usingName: window.frameAutosaveName)
             // Release this slot even when AppKit retains the closed window.
