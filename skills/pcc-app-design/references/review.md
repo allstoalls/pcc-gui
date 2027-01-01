@@ -5,6 +5,7 @@ representative content and the intended input methods.
 
 | Flow | What to verify |
 | --- | --- |
+| Tabs | Edit two drafts, switch by keyboard and return. Skip disabled tabs. Close a background tab, veto the current close, close the last page and create a new one. Verify selection and overflow on a phone. |
 | First launch | The primary action and menu commands work before the first edit. Check an empty project and one with saved content. |
 | Compact phone | Test narrow portrait, long translated labels, larger text and the keyboard. The main action and back navigation remain reachable. |
 | Wide window | Resize and move the divider. Keep the selection visible. Open a second window, switch focus and invoke a shortcut. Only the intended window changes. |

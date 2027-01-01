@@ -193,6 +193,23 @@ for a one-shot main-thread delivery and `window.cancel(token)` to discard it.
 The application entry uses the v3 host ABI. Existing v1 and v2 forms keep
 their original packets.
 
+### Multiple documents in one window
+
+[Quick Notes](examples/kernel_surfaces/tabbed_notes.py) keeps one draft per
+document on macOS and iOS. Package it with
+`--entry examples/kernel_surfaces/tabbed_notes.py`. On Mac, Command-T opens
+a new tab, Command-Shift-[ and Command-Shift-] cycle through enabled tabs,
+and Command-Shift-W closes the current tab. Command-W closes the window.
+
+Create a [TabGroup](pcc_gui/pcc_gui_tabs.py) once in the scene factory.
+Render `tabs("documents", "Open notes", group)` and the document selected
+by `group.selected`. Use stable ids for tabs, data and editor keys.
+Closing a background tab preserves selection. Closing the foreground tab
+selects an enabled neighbor to its right, then its left. With no enabled
+tabs the selection is `None`. A `can_close(key)` callback can veto a close.
+Use `on_close(key)` for per-document cleanup and the window lifecycle for
+the whole session. Quick Notes stores drafts in memory.
+
 ### Android form consumer
 
 [PccFormView](pcc_gui/native/android/PccFormView.java) renders the adaptive

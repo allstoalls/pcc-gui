@@ -9,7 +9,7 @@ def _shortcut(value):
     parts = value.lower().split("+")
     key = parts.pop()
     allowed = ("cmd", "ctrl", "alt", "shift")
-    if (len(key) != 1 or key not in "abcdefghijklmnopqrstuvwxyz0123456789"
+    if (len(key) != 1 or key not in "abcdefghijklmnopqrstuvwxyz0123456789[]"
             or not ("cmd" in parts or "ctrl" in parts)
             or len(set(parts)) != len(parts) or any(part not in allowed for part in parts)):
         raise ValueError("expected a modified letter or digit such as cmd+shift+d")

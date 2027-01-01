@@ -38,8 +38,9 @@ int32_t pcc_surface_present_v2(const struct pcc_form_config_v2 *);
  * target node is -1 for the whole window. Kind 19 opens a registered
  * panel using node as its parent surface, kind 20 asks the application
  * about quitting (zero permits), and kind 21 submits committed field text.
- * Kinds 17, 18 and 21 return mount batches. Collection roles
- * 8..11 use kind 1 with the selected item's UTF-8 id. */
+ * Roles 8..12 use kind 1 with the selected item's UTF-8 id. Kind 22
+ * requests a tab close by UTF-8 id on role 12. Kinds 17, 18, 21 and
+ * 22 return mount batches. */
 int32_t pcc_surface_present_v3(const struct pcc_form_config_v2 *);
 #ifdef __cplusplus
 }

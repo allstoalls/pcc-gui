@@ -5,6 +5,7 @@ struct FormItem: Decodable, Identifiable {
     let id: String
     let depth: Int
     let cells: [String]
+    let enabled, closable: Bool?
 }
 
 struct FormRowInfo: Decodable {
@@ -47,7 +48,7 @@ struct FormScene: Decodable {
         }
         guard rows.values.filter({ $0.autofocus == true }).count <= 1 else { throw MountError.malformed }
         for row in controls {
-            guard let info = rows[String(row.id)], !info.key.isEmpty, (1...11).contains(row.role),
+            guard let info = rows[String(row.id)], !info.key.isEmpty, (1...12).contains(row.role),
                   row.role == 3 || (info.autofocus != true && info.submit != true),
                   (row.role == 10) == !info.columns.isEmpty,
                   row.role != 11 || row.id == controls.first?.id,
@@ -62,6 +63,14 @@ struct FormScene: Decodable {
                 previous = item.depth
             }
             if let selection = info.selection, !seen.contains(selection) { throw MountError.malformed }
+            if row.role == 12 {
+                guard info.items.allSatisfy({ $0.enabled != nil && $0.closable != nil && !$0.cells[0].isEmpty })
+                else { throw MountError.malformed }
+                let enabled = info.items.filter { $0.enabled == true }
+                if enabled.isEmpty ? info.selection != nil : !enabled.contains(where: { $0.id == info.selection }) {
+                    throw MountError.malformed
+                }
+            }
         }
     }
 }

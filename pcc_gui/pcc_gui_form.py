@@ -22,6 +22,7 @@ class Control:
         self.autofocus = False
         self.on_submit = None
         self.on_files = None
+        self.tab_group = None
 
     def accessibility(self, label, hint="", value=""):
         if not all(isinstance(s, str) for s in (label, hint, value)) or not label.strip():
@@ -84,6 +85,20 @@ def collection(key, title, items, selected, *, columns=(), layout="list", select
     return row
 
 
+def tabs(key, title, group, *, enabled=True):
+    """Render one session-owned group. The app renders the selected document."""
+    row = Control(key, 12, title, group.select)
+    row.enabled = enabled
+    row.tab_group = group
+    row.selection = group.selected
+    for tab in group.items:
+        if tab.enabled:
+            row.choices.add(tab.key)
+        row.items.append({"id": tab.key, "depth": 0, "cells": [tab.title],
+                          "enabled": tab.enabled, "closable": tab.closable})
+    return row
+
+
 def button(key, text, clicked, primary=True, *, enabled=True):
     row = Control(key, 4 if primary else 5, text, clicked)
     row.enabled = enabled
@@ -125,10 +140,12 @@ class Form:
         for row in rows:
             if not isinstance(row.key, str) or not row.key or row.key in keys:
                 raise ValueError("controls require unique nonempty string keys")
-            if not isinstance(row.text, str) or not 1 <= row.role <= 11:
+            if not isinstance(row.text, str) or not 1 <= row.role <= 12:
                 raise ValueError("invalid control role or text")
             if row.role >= 8 and self.session.window is None:
                 raise ValueError("collections require an Application scene")
+            if row.role == 12 and (row.tab_group is None or row.tab_group.session is not self.session):
+                raise ValueError("tabs must belong to this window")
             if type(row.enabled) is not bool or type(row.autofocus) is not bool:
                 raise TypeError("enabled and autofocus must be booleans")
             if row.on_submit is not None and (row.role != 3 or not callable(row.on_submit)):
@@ -151,7 +168,7 @@ class Form:
             return False
         if kind == 0:
             return self.revision == 0 and node == -1
-        if kind in (17, 18, 21):
+        if kind in (17, 18, 21, 22):
             return self._scene_event(node, kind, value)
         if kind >= 5 and self.session.window is not None:
             return self.session.window.event(node, kind, value)
@@ -183,6 +200,14 @@ class Form:
                     break
             if target is None or not target.enabled:
                 return False
+        if kind == 22:
+            if target is None or target.role != 12 or value not in target.choices:
+                return False
+            if not any(item["id"] == value and item["closable"] for item in target.items):
+                return False
+            # Even a veto can issue a confirmation dialog and needs a commit.
+            self.session.dispatch(target.tab_group.close, value)
+            return True
         if kind == 21:
             if target is None or target.role != 3 or target.on_submit is None:
                 return False

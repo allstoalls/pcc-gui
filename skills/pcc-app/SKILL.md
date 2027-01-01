@@ -1,6 +1,6 @@
 ---
 name: pcc-app
-description: "Build, run and debug native Python apps with PCC and pcc-gui. Use when creating a Mac or iOS application, working on pcc_gui_form, Application, Scene, Window or AppSession, or packaging a Python UI with package_apple.py. For compiler internals and ordinary Python CLI programs, use the owning project's guidance."
+description: "Build, run and debug native Python apps with PCC and pcc-gui. Use when creating a Mac or iOS application, adding document tabs, panels or file drops, working on pcc_gui_form, Application, Scene, Window or AppSession, or packaging a Python UI with package_apple.py. For compiler internals and ordinary Python CLI programs, use the owning project's guidance."
 ---
 
 # PCC App
@@ -38,6 +38,8 @@ loading any native ABI module in the host interpreter.
   signatures before using features that may have shipped later.
 - Put state under the owning window. Derive controls from signals and use
   stable domain ids for rows. Apply edits in handlers, keeping render pure.
+- Use a TabGroup for multiple documents in one window. Key each editor
+  and draft by document id. Test switching and closing a background tab.
 - Provide one command per intention, reuse it across shortcuts and menus,
   and verify enabled state and keyboard focus after each transition.
 - Use field submission for committed text. Give disabled controls, file

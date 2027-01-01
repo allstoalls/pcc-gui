@@ -29,6 +29,7 @@ Import the following from `pcc_gui_form`.
 | `button(key, title, clicked, primary=True)` | Zero-argument handler. Use one primary action per form. |
 | `progress(key, percent)` | An integer from 0 through 100. Handle zero totals. |
 | `collection(key, title, items, selected, layout="list")` | Each row is `(string_id, depth, cells)`. Selection passes the id. |
+| `tabs(key, title, group, enabled=True)` | A selectable, scrollable tab strip for this session. Render the selected content separately. |
 
 For a sidebar place the collection first. Use one text cell for sidebar,
 list and tree. Start trees at depth 0 and increase at most one level at a
@@ -41,6 +42,28 @@ Set `autofocus=True` on at most one field. Use `on_submit=handle_text`
 for Return after composition. Give controls a spoken name with
 `.accessibility(label, hint="", value="")`. Editable fields keep their
 native value. Use `window.announce(message)` for a completed action.
+
+## Document tabs
+
+Create a group once in setup. Keep drafts in the window keyed by id.
+
+```python
+from pcc_gui_tabs import Tab, TabGroup
+from pcc_gui_form import tabs, label
+
+def setup(window):
+    group = TabGroup(window.session, [Tab("home", "Home", closable=False), Tab("notes", "Notes")])
+    return lambda: [tabs("bar", "Pages", group), label("current", group.selected)]
+```
+
+Use `group.open(Tab(key, title))` to add or focus a page, `group.select(key)`
+to activate it and `group.cycle(-1)` or `group.cycle()` to skip disabled
+pages. `group.close()` targets the active page and `group.close(key)` an
+explicit id. Pass `can_close=callback` to block a close with `False` and
+`on_close=callback` for cleanup after removal. Both receive the id. Handle
+`group.selected is None` when the last enabled page disappears. See
+[Quick Notes](https://github.com/allstoalls/pcc-gui/blob/main/examples/kernel_surfaces/tabbed_notes.py)
+for keyboard commands, separate editor identities and a working empty state.
 
 ## Commands and services
 

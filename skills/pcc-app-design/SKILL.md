@@ -19,6 +19,9 @@ will appear. Preserve the product's established language and visual style.
   surviving neighbor or show an actionable empty state.
 - For an editor, preserve the insertion point, selection, scroll and undo
   history. If saving fails, keep the document open and the user's draft intact.
+- For document tabs, show the selected page with more than color. Give
+  each close button a document-specific name. Preserve background drafts
+  and keep the active tab visible when the strip overflows.
 - For a model client, show the active provider and where data will go.
   Offer an explicit history choice before switching from local to remote.
 

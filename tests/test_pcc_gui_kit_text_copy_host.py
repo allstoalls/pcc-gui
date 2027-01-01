@@ -325,6 +325,27 @@ class MountTests(unittest.TestCase):
         self.assertEqual(set(m.blocks), baseline - set(m.freed))
         self.assertEqual(set(m.blocks), set(m.globals.values()) | {self.out})
 
+    def test_tab_role_preserves_handler_bits_and_rejects_unknown_roles(self):
+        k = self.k
+        self.assertEqual(self.contract["control_roles"]["tabs"], 12)
+        self.assertEqual(self.contract["apple_application_v3"]["kinds"]["close_tab"], 22)
+
+        def update(out):
+            self.root = k.pcc_kit_create(-1)
+            self.child = k.pcc_kit_create(self.root)
+            k.pcc_kit_text(self.child, 0, 0, 0, 0, 14, 0)
+            k.pcc_kit_handler(self.child, 1)
+            k.pcc_kit_key_handler(self.child, 1)
+            self.assertEqual(k.pcc_kit_control_role(self.child, 12), 0)
+            self.assertEqual(k.pcc_kit_control_role(self.child, 13), -1)
+            self.size = k.pcc_kit_surface_commit(self.root, out, 2048)
+            return 0
+
+        self.run_callback(update)
+        self.assertEqual(k.pcc_kit_surface_destroy(self.handle), 0)
+        self.receive(self.size)
+        self.assertEqual(self.rows[self.child]["event_flags"], 12 << 8 | 3)
+
     def test_reorder_reparent_recycle_and_unmount(self):
         k = self.k
 

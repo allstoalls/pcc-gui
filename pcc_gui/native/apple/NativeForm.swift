@@ -74,7 +74,7 @@ final class FormSurface: ObservableObject {
             return dispatch(packet)
         }
         let size = packet.load(fromByteOffset: 56, as: Int64.self)
-        if status == -5 && [1, 2, 5, 7, 8, 11, 17, 18, 21].contains(kind) { return }
+        if status == -5 && [1, 2, 5, 7, 8, 11, 17, 18, 21, 22].contains(kind) { return }
         guard status == 0, size >= 48, size <= capacity else {
             error = "Surface event failed (\(status))."
             return
@@ -176,6 +176,11 @@ struct NativeForm: View {
                     surface.send(row.id, 1, $0)
                     if row.role == 11 { compactColumn = .detail }
                 }
+            }
+        case 12:
+            if let info {
+                FormTabs(row: row, info: info, select: { surface.send(row.id, 1, $0) },
+                         close: { surface.send(row.id, 22, $0) })
             }
         default:
             Text(row.text).fontWeight(.medium).draggable(row.text)
