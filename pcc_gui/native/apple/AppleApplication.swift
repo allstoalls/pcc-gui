@@ -120,6 +120,25 @@ final class AppleDelegate: UIResponder, UIApplicationDelegate {
 #else
 import AppKit
 
+@MainActor protocol AppleFieldTraversal: AnyObject {
+    func moveFocus(_ step: Int) -> Bool
+}
+
+private final class AppleWindow: NSWindow {
+    private func traverse(_ step: Int) -> Bool {
+        guard let editor = firstResponder as? NSTextView, editor.isFieldEditor,
+              !editor.hasMarkedText(), let field = editor.delegate as? AppleFieldTraversal
+        else { return false }
+        return field.moveFocus(step)
+    }
+    override func selectNextKeyView(_ sender: Any?) {
+        if !traverse(1) { super.selectNextKeyView(sender) }
+    }
+    override func selectPreviousKeyView(_ sender: Any?) {
+        if !traverse(-1) { super.selectPreviousKeyView(sender) }
+    }
+}
+
 @MainActor
 final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMenuItemValidation {
     private let owner: AppleApplication
@@ -170,7 +189,7 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     private func show(_ content: WindowContent) {
-        let window = NSWindow(contentViewController: NSHostingController(rootView: content.view))
+        let window = AppleWindow(contentViewController: NSHostingController(rootView: content.view))
         window.title = content.title.isEmpty ? title : content.title
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
         window.setContentSize(owner.initialSize)
@@ -181,12 +200,13 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             window.setFrameTopLeftPoint(topLeft)
         }
         if !content.restorationID.isEmpty {
-            var slot = 0
-            while !window.setFrameAutosaveName(content.restorationID + "." + String(slot)) {
-                slot += 1
-                if slot >= 512 { break }
+            let used = Set(windows.values.map { $0.0.frameAutosaveName })
+            for slot in 0...windows.count {
+                let key = content.restorationID + "." + String(slot)
+                guard !used.contains(key), window.setFrameAutosaveName(key) else { continue }
+                _ = window.setFrameUsingName(key)
+                break
             }
-            if slot < 512 { _ = window.setFrameUsingName(content.restorationID + "." + String(slot)) }
         }
         window.isReleasedWhenClosed = false
         window.delegate = self
@@ -196,6 +216,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
             window.title = content.title.isEmpty ? self.title : content.title
             if window.isKeyWindow { self.updateMenu(content.commands) }
         }
+        // During cold launch AppKit can post the key notification before
+        // keyWindow points to this window. Install the initial commands now.
+        updateMenu(content.commands)
         window.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
     }
@@ -206,7 +229,9 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
     }
 
     func windowDidBecomeKey(_ notification: Notification) {
-        updateMenu(active?.commands ?? [])
+        guard let window = notification.object as? NSWindow,
+              let content = windows[ObjectIdentifier(window)]?.1 else { return }
+        updateMenu(content.commands)
     }
 
     private func updateMenu(_ commands: [AppAction]) {
@@ -297,6 +322,11 @@ final class AppleDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NS
         guard let window = note.object as? NSWindow,
               let (_, content) = windows.removeValue(forKey: ObjectIdentifier(window)) else { return }
         window.delegate = nil
+        if !window.frameAutosaveName.isEmpty {
+            window.saveFrame(usingName: window.frameAutosaveName)
+            // Release this slot even when AppKit retains the closed window.
+            _ = window.setFrameAutosaveName("")
+        }
         content.changed = {}
         content.release()
         if windows.isEmpty {

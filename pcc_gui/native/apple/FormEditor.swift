@@ -12,7 +12,16 @@ struct FormEditor {
     @MainActor
     class Coordinator: NSObject {
         var parent: FormEditor
-        init(_ parent: FormEditor) { self.parent = parent }
+        private var lastCommitted: String
+        init(_ parent: FormEditor) {
+            self.parent = parent
+            lastCommitted = parent.text
+        }
+
+        func synchronize(_ next: FormEditor) {
+            parent = next
+            lastCommitted = next.text
+        }
 
         func editing(_ active: Bool) {
             if active { parent.focus = parent.id }
@@ -20,14 +29,44 @@ struct FormEditor {
         }
 
         func commit(_ text: String) {
-            if parent.text != text { parent.changed(text) }
+            guard lastCommitted != text else { return }
+            lastCommitted = text
+            parent.changed(text)
         }
     }
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 }
 
 #if os(macOS)
+// A hosting view can make each representable a separate key loop. Keep
+// the fields ordered by the current native hierarchy across keyed inserts.
+private final class FormTextField: NSTextField, AppleFieldTraversal {
+    func moveFocus(_ step: Int) -> Bool {
+        guard let window, let root = window.contentView else { return false }
+        var fields = [FormTextField]()
+        func collect(_ view: NSView) {
+            guard !view.isHidden else { return }
+            if let field = view as? FormTextField {
+                if field.isEnabled && field.isEditable { fields.append(field) }
+            } else {
+                for child in view.subviews { collect(child) }
+            }
+        }
+        collect(root)
+        guard let index = fields.firstIndex(of: self), fields.indices.contains(index + step) else {
+            return false
+        }
+        return window.makeFirstResponder(fields[index + step])
+    }
+}
+
 extension FormEditor.Coordinator: NSTextFieldDelegate {
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        guard !textView.hasMarkedText(), let field = control as? AppleFieldTraversal else { return false }
+        if selector == #selector(NSResponder.insertTab(_:)) { return field.moveFocus(1) }
+        if selector == #selector(NSResponder.insertBacktab(_:)) { return field.moveFocus(-1) }
+        return false
+    }
     func controlTextDidBeginEditing(_ note: Notification) { editing(true) }
     func controlTextDidEndEditing(_ note: Notification) {
         if let field = note.object as? NSTextField { commit(field.stringValue) }
@@ -42,7 +81,7 @@ extension FormEditor.Coordinator: NSTextFieldDelegate {
 
 extension FormEditor: NSViewRepresentable {
     func makeNSView(context: Context) -> NSTextField {
-        let field = NSTextField(string: text)
+        let field = FormTextField(string: text)
         field.delegate = context.coordinator
         field.isBordered = false
         field.focusRingType = .none
@@ -53,7 +92,7 @@ extension FormEditor: NSViewRepresentable {
     }
 
     func updateNSView(_ field: NSTextField, context: Context) {
-        context.coordinator.parent = self
+        context.coordinator.synchronize(self)
         field.setAccessibilityLabel(label)
         field.placeholderString = label
         if field.stringValue != text, (field.currentEditor() as? NSTextView)?.hasMarkedText() != true {
@@ -93,7 +132,7 @@ extension FormEditor: UIViewRepresentable {
     }
 
     func updateUIView(_ field: UITextField, context: Context) {
-        context.coordinator.parent = self
+        context.coordinator.synchronize(self)
         field.placeholder = label
         field.accessibilityLabel = label
         if field.markedTextRange == nil && field.text != text { field.text = text }

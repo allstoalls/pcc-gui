@@ -14,6 +14,16 @@ SWIFT = ROOT / "pcc_gui" / "native" / "apple"
 
 
 @pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"), reason="requires AppKit")
+def test_first_menu_key_scope_composition_and_reopen(tmp_path):
+    binary = tmp_path / "check-application"
+    subprocess.run(["xcrun", "swiftc", "-parse-as-library", SWIFT / "AppleApplication.swift",
+                    SWIFT / "FormEditor.swift", ROOT / "tests/apple/CheckApplication.swift",
+                    "-o", binary], check=True, timeout=60)
+    subprocess.run([binary], check=True, timeout=15)
+
+
+@pytest.mark.integration
 @pytest.mark.skipif(sys.platform != "darwin" or not shutil.which("xcrun"), reason="requires Xcode")
 def test_swift_receives_owned_batches_after_surface_destruction(tmp_path):
     kit, memory, _ = load_kernel()
