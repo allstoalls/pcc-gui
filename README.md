@@ -6,9 +6,33 @@ tree, a Tailwind-like bounded style grammar, layout, theme animation,
 CoreGraphics/Metal drawing and an AppKit window bridge, with no libpython at run
 time.
 
-It is an ordinary pcc package. An application does `import pcc_gui`, and
-`pcc1` compiles the framework into the program together with the application
-code. Nothing is prebuilt and nothing is linked from outside the compiler.
+The Python package exposes the kernel to PCC applications. For native
+Apple scenes, PCC compiles the Python program and Xcode builds the Swift
+host. See the [application example](#python-application-scenes).
+
+## Build with AI
+
+Give Claude Code, Codex, Cursor or another compatible coding agent the
+[PCC App](skills/pcc-app/SKILL.md) and
+[PCC App Design](skills/pcc-app-design/SKILL.md) skills. From your project
+directory, run the following and choose the agents you use.
+
+```sh
+npx skills add allstoalls/pcc-gui
+```
+
+To select both skills and three agents explicitly, run
+
+```sh
+npx skills add allstoalls/pcc-gui --skill pcc-app pcc-app-design -a codex claude-code cursor
+```
+
+Try asking your agent to **build a native Python task list with PCC, keep
+the two Mac windows independent, and check the narrow iPhone layout**.
+The coding skill includes a starter project and a headless interaction
+check. The design skill covers state, layout, keyboard input and accessibility.
+The [build guide](skills/pcc-app/references/build.md) covers installing
+the project dependencies and selecting a matching runtime.
 
 ## Embedded composition trees
 

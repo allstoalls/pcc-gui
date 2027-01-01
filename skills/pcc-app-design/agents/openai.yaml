@@ -1,0 +1,4 @@
+interface:
+  display_name: "PCC App Design"
+  short_description: "Design and review adaptive native PCC apps"
+  default_prompt: "Use $pcc-app-design to review this PCC app on a phone and a Mac."

@@ -1,0 +1,4 @@
+interface:
+  display_name: "PCC App"
+  short_description: "Build and test native Python apps with PCC"
+  default_prompt: "Use $pcc-app to build a native Python reading list for Mac and iPhone."
